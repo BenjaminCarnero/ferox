@@ -1,0 +1,15 @@
+/* El usuario elige el tono (--tinte) y el acento; la claridad la fija FEROX, así todo se lee. */
+:root{color-scheme:light dark;--tinte:#5b6170;--acento:#ff7d47;--fuerza:.4;--letra:"Segoe UI"}
+:root,.mini{--color:calc(min(c,.13)*var(--fuerza));
+--franja:light-dark(oklch(from var(--tinte) .9 var(--color) h),oklch(from var(--tinte) .205 var(--color) h));
+--barra:light-dark(oklch(from var(--tinte) .975 calc(var(--color)*.35) h),oklch(from var(--tinte) .275 var(--color) h));
+--campo:light-dark(oklch(from var(--tinte) .93 calc(var(--color)*.6) h),oklch(from var(--tinte) .205 var(--color) h));
+--encima:light-dark(oklch(from var(--tinte) .86 var(--color) h),oklch(from var(--tinte) .35 var(--color) h));
+--pagina:light-dark(oklch(from var(--tinte) .965 calc(var(--color)*.5) h),oklch(from var(--tinte) .225 var(--color) h));
+--caja:light-dark(oklch(from var(--tinte) .995 calc(var(--color)*.1) h),oklch(from var(--tinte) .275 var(--color) h));
+--borde:light-dark(oklch(from var(--tinte) .89 calc(var(--color)*.7) h),oklch(from var(--tinte) .36 var(--color) h));
+--texto:light-dark(oklch(from var(--tinte) .26 .015 h),oklch(from var(--tinte) .95 .008 h));
+--suave:light-dark(oklch(from var(--tinte) .45 .025 h),oklch(from var(--tinte) .76 .025 h));
+--marca:light-dark(oklch(from var(--acento) clamp(.3,l,.455) c h),oklch(from var(--acento) clamp(.785,l,.92) c h));
+--sobre:light-dark(#fff,oklch(from var(--tinte) .2 .02 h));
+--privada:light-dark(#7c3aed,#a78bfa)}

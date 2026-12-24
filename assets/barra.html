@@ -1,0 +1,165 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><title>Barra de FEROX</title>
+<style>
+{TEMA.CSS}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden}
+body{display:flex;flex-direction:column;background:var(--franja);color:var(--texto);font:13px var(--letra),"Segoe UI",sans-serif;user-select:none;cursor:default}
+[data-tamano=compacta]{--tiras:32px;--tira:27px;--boton:28px}
+[data-tamano=amplia]{--tiras:44px;--tira:38px;--boton:38px}
+[data-forma=recta] :is(.p,#dir,button:not(.v)){border-radius:2px}
+[data-forma=pastilla] .p{border-radius:99px;margin-bottom:3px;height:calc(var(--tira,32px) - 2px)}[data-forma=pastilla] .p:not(:hover,.activa){background:color-mix(in oklab,var(--encima) 45%,transparent)}
+[data-forma=pastilla] #fila{border-top:0}
+#tiras{height:var(--tiras,38px);display:flex;align-items:flex-end;padding-left:8px;gap:2px;app-region:drag}
+#pestanas{display:flex;align-items:flex-end;height:100%;gap:2px;min-width:0;overflow-x:auto;scrollbar-width:none}
+.p,#nueva,.v,#borde{app-region:no-drag}
+.p{position:relative;container-type:inline-size;display:flex;align-items:center;gap:7px;flex:0 1 auto;width:220px;min-width:52px;height:var(--tira,32px);padding:0 6px 0 10px;border-radius:9px 9px 0 0;color:var(--suave)}
+.p:hover{background:var(--encima)}.p.activa{background:var(--barra);color:var(--texto);min-width:120px}
+.p.dormida{opacity:.75}
+.p img,.p i{width:16px;height:16px;flex:none}.p i{border-radius:4px;background:var(--encima)}
+.p.cargando i{border-radius:50%;border:2px solid var(--marca);border-right-color:transparent;background:none;animation:gira .8s linear infinite}
+@keyframes gira{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.p.cargando i{animation:none}}
+/* Maximizada, el borde de la pantalla también vale para acertar a la pestaña. */
+.max .p::before{content:"";position:absolute;inset:-6px 0 100%}
+#asa{flex:1;min-width:36px}
+.v{align-self:flex-start;width:46px;height:32px;border-radius:0;font:10px "Segoe Fluent Icons","Segoe MDL2 Assets"}
+#salir:hover{background:#c42b1c;color:#fff}
+#borde{position:fixed;inset:0 0 auto;height:4px;cursor:ns-resize}.max #borde{display:none}
+.p.propia i{background:var(--marca)}.p.privada{box-shadow:inset 0 2px var(--privada)}
+@container (max-width:80px){.p:not(.activa) .x{display:none}}
+.p .son{font:12px "Segoe Fluent Icons","Segoe MDL2 Assets"}.p .son[hidden]{display:none}
+#menu.nueva{position:relative}#menu.nueva::after{content:'';position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--marca)}
+#tienda{width:auto;padding:0 14px;background:var(--marca);color:var(--sobre);font-weight:600;white-space:nowrap}#tienda:disabled{opacity:.7}#tienda[hidden]{display:none}
+#inseguro{padding:0 6px;color:var(--marca);font-weight:600;white-space:nowrap}
+.p span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.p button{width:20px;height:20px;font-size:14px}
+#fila{flex:1;display:flex;align-items:center;gap:4px;padding:0 8px;background:var(--barra)}
+button{display:grid;place-items:center;flex:none;width:var(--boton,32px);height:var(--boton,32px);padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;cursor:pointer}
+button:hover:not(:disabled){background:var(--encima)}button:disabled{opacity:.35;cursor:default}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+:focus-visible{outline:2px solid var(--marca);outline-offset:-2px}
+#dir{flex:1;min-width:80px;height:var(--boton,32px);padding:0 14px;border:0;border-radius:16px;background:var(--campo);color:inherit;font:14px var(--letra),"Segoe UI",sans-serif;user-select:text}
+#dir::-webkit-calendar-picker-indicator{display:none!important}
+.p.lado{box-shadow:inset 0 -2px var(--marca)}
+#flotante[hidden],#extensiones[hidden]{display:none}
+#escudo{width:auto;padding:0 10px;display:flex;gap:6px;color:var(--marca);font-weight:600}#escudo.no{color:var(--suave)}
+#estrella.si svg{fill:var(--marca);stroke:var(--marca)}
+</style>
+<div id="tiras"><div id="pestanas" role="tablist" aria-label="Pestañas"></div><button id="nueva" title="Nueva pestaña (Ctrl+T)" aria-label="Nueva pestaña"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><div id="asa"></div>
+<button class="v" id="minimizar" title="Minimizar" aria-label="Minimizar">&#xE921;</button><button class="v" id="maximizar"></button><button class="v" id="salir" title="Cerrar" aria-label="Cerrar FEROX">&#xE8BB;</button><div id="borde"></div></div>
+<div id="fila">
+<button id="atras" title="Atrás (Alt+Izquierda)" aria-label="Atrás"><svg viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></svg></button>
+<button id="adelante" title="Adelante (Alt+Derecha)" aria-label="Adelante"><svg viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+<button id="recargar" title="Recargar (F5)" aria-label="Recargar"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7"/></svg></button>
+<button id="tienda" hidden>Añadir a FEROX</button>
+<span id="inseguro" hidden title="Esta web no cifra la conexión: no escribas contraseñas ni datos de pago">No seguro</span>
+<input id="dir" list="ideas" spellcheck="false" autocomplete="off" placeholder="Busca o escribe una dirección" aria-label="Dirección o búsqueda"><datalist id="ideas"></datalist>
+<button id="flotante" hidden title="Vídeo flotante (Alt+P)" aria-label="Vídeo flotante"><svg viewBox="0 0 24 24"><path d="M20 11V6a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h5"/><path d="M13 14h8v6h-8z" fill="currentColor"/></svg></button>
+<button id="estrella" title="Guardar en marcadores (Ctrl+D)" aria-label="Guardar en marcadores"><svg viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.500 9.700l5.900-.8z"/></svg></button>
+<button id="escudo" aria-label="Escudos"><svg viewBox="0 0 24 24"><path d="M12 3 5 5.500v6c0 4.500 3 7.500 7 9.500 4-2 7-5 7-9.500v-6z"/></svg><span></span></button>
+<button id="extensiones" hidden title="Extensiones" aria-label="Extensiones" aria-haspopup="menu"><svg viewBox="0 0 24 24"><path d="M10 4.5a2 2 0 0 1 4 0V6h4v4h1.500a2 2 0 0 1 0 4H18v5h-5v-1.500a2 2 0 0 0-4 0V19H5v-5h1a2 2 0 0 0 0-4H5V6h5z"/></svg></button>
+<button id="menu" title="Menú" aria-label="Menú" aria-haspopup="menu"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></svg></button>
+</div>
+<script>
+{TEMA.JS}
+const $=s=>document.querySelector(s),pide=(c,x)=>chrome.webview.postMessage({c,...x}),dir=$('#dir');
+const vistas=new Map();let url='',activa=0,editando=false,arrastre=null,completa=null,borrando=false;
+function pestana(id){
+  const e=document.createElement('div');e.className='p';e.role='tab';e.tabIndex=0;
+  e.innerHTML='<i></i><span></span><button class="son" hidden></button><button class="x" title="Cerrar (Ctrl+W)" aria-label="Cerrar pestaña">×</button>';
+  e.onmousedown=v=>{if(v.button===1)v.preventDefault()};
+  e.onpointerdown=v=>{
+    if(v.button||v.target.closest('button'))return;
+    pide('activar',{id});
+    arrastre={e,x:v.clientX,mueve:false};e.setPointerCapture(v.pointerId);
+  };
+  e.onpointermove=v=>{
+    if(arrastre?.e!==e||!arrastre.mueve&&Math.abs(v.clientX-arrastre.x)<6)return;
+    arrastre.mueve=true;
+    // Se mueve la vecina y no la arrastrada, que al salir del documento perdería el ratón.
+    const antes=e.previousElementSibling,despues=e.nextElementSibling,dx=v.clientX-arrastre.x;
+    if(despues&&dx>despues.offsetWidth/2){arrastre.x+=despues.offsetWidth+2;e.before(despues)}
+    else if(antes&&-dx>antes.offsetWidth/2){arrastre.x-=antes.offsetWidth+2;e.after(antes)}
+    if(antes!==e.previousElementSibling)pide('mover',{id,a:[...e.parentNode.children].indexOf(e)});
+    const resto=v.clientX-arrastre.x;
+    e.style.transform=`translateX(${e.nextElementSibling?e.previousElementSibling?resto:Math.max(resto,0):Math.min(resto,0)}px)`;
+    e.style.zIndex=1;
+  };
+  e.onlostpointercapture=()=>{if(arrastre?.e!==e)return;const movida=arrastre.mueve;arrastre=null;e.style.transform=e.style.zIndex='';if(movida)pide('orden')};
+  e.onauxclick=v=>{if(v.button===1)pide('cerrar',{id})};
+  e.onkeydown=v=>{if(v.key==='Enter'&&v.target===e)pide('activar',{id})};
+  e.querySelector('.x').onclick=()=>pide('cerrar',{id});
+  e.querySelector('.son').onclick=()=>pide('sonido',{id});
+  e.oncontextmenu=()=>pide('opciones',{id});
+  return e;
+}
+function pinta(m){
+  const lista=$('#pestanas'),vivas=new Set(m.tabs.map(t=>t.id));
+  for(const [id,e] of vistas)if(!vivas.has(id)){e.remove();vistas.delete(id)}
+  m.tabs.forEach((t,n)=>{
+    let e=vistas.get(t.id);
+    if(!e)vistas.set(t.id,e=pestana(t.id));
+    if(lista.children[n]!==e&&!(arrastre?.mueve&&e.isConnected))lista.insertBefore(e,lista.children[n]||null);
+    e.className='p'+(t.id===m.active?' activa':'')+(t.asleep?' dormida':'')+(t.loading?' cargando':'')+(t.own?' propia':'')+(t.private?' privada':'')+(t.side?' lado':'');
+    e.ariaSelected=t.id===m.active;
+    e.title=t.title+(t.private?'\nPrivada':'')+(t.asleep?'\nEn reposo: no ocupa memoria':'');
+    const son=e.querySelector('.son');son.hidden=!t.audio&&!t.muted;son.textContent=t.muted?'\uE74F':'\uE767';son.title=son.ariaLabel=t.muted?'Activar el sonido':'Silenciar';
+    const nombre=t.title,texto=e.querySelector('span');
+    if(texto.textContent!==nombre)texto.textContent=nombre;
+    const icono=t.loading?'':t.icon;
+    if(e.dataset.icono!==icono){
+      e.dataset.icono=icono;
+      const nuevo=document.createElement(icono?'img':'i');
+      if(icono){nuevo.alt='';nuevo.referrerPolicy='no-referrer';nuevo.onerror=()=>nuevo.replaceWith(document.createElement('i'));nuevo.src=icono}
+      e.firstElementChild.replaceWith(nuevo);
+    }
+  });
+  const cambia=m.active!==activa;activa=m.active;url=m.url;
+  if(cambia)vistas.get(activa)?.scrollIntoView({block:'nearest',inline:'nearest'});
+  if(cambia)editando=false;
+  if(!editando&&dir.value!==url){dir.value=url;if(document.activeElement===dir)dir.select()}
+  $('#flotante').hidden=!m.tabs.some(t=>t.id===m.active&&t.audio);
+  $('#menu').classList.toggle('nueva',!!m.version);$('#menu').title=$('#menu').ariaLabel=m.version?`Menú: hay una versión nueva, la ${m.version}`:'Menú';
+  const tienda=$('#tienda');tienda.hidden=m.tienda==null;tienda.disabled=!!m.tienda;tienda.textContent=m.tienda?'Bajando…':'Añadir a FEROX';
+  $('#extensiones').hidden=!m.extensiones;
+  $('#inseguro').hidden=!/^http:\/\/(?!localhost|127\.|\[::1\])/.test(url);
+  $('#atras').disabled=!m.back;$('#adelante').disabled=!m.forward;
+  $('#estrella').className=m.starred?'si':'';$('#estrella').disabled=!m.site;
+  document.body.className=m.maximized?'max':'';
+  $('#maximizar').textContent=m.maximized?'\uE923':'\uE922';
+  $('#maximizar').title=$('#maximizar').ariaLabel=m.maximized?'Restaurar':'Maximizar';
+  const e=$('#escudo');e.disabled=!m.site;e.className=m.shields?'':'no';
+  e.querySelector('span').textContent=m.broken?'sin filtros':!m.site?'':m.shields?m.blocked:'no';
+  e.title=m.broken?'No se pudieron cargar los filtros: FEROX no está bloqueando anuncios. Comprueba la conexión y reinícialo':m.shields?`${m.blocked} anuncios y rastreadores bloqueados. Pulsa para desactivar los escudos en este sitio`:'Escudos desactivados en este sitio. Pulsa para activarlos';
+}
+chrome.webview.addEventListener('message',({data:m})=>{
+  if(m.tabs)pinta(m);
+  if(m.ajustes)viste(m.ajustes);
+  if(m.focus){dir.focus();dir.select()}
+  if(m.ideas)$('#ideas').replaceChildren(...m.ideas.map(([value,label])=>Object.assign(document.createElement('option'),{value,label})));
+  // Solo si no se ha seguido escribiendo; lo añadido queda seleccionado para poder pisarlo.
+  if(m.completa&&editando&&!borrando&&dir.value===m.de&&dir.selectionEnd===m.de.length){
+    completa=m.completa;dir.value=completa[0];dir.setSelectionRange(m.de.length,dir.value.length);
+  }
+});
+const ir=elegida=>{if(dir.value.trim()){pide('ir',{elegida,texto:completa?.[0]===dir.value?completa[1]:dir.value});completa=null;editando=false;dir.blur()}};
+dir.onfocus=()=>dir.select();
+dir.onblur=()=>{editando=false;dir.value=url};
+dir.oninput=e=>{editando=true;completa=null;borrando=e.isComposing||!!e.inputType?.startsWith('delete');if(!e.inputType||e.inputType==='insertReplacementText')return ir(true);pide('ideas',{texto:dir.value})};
+dir.onkeydown=e=>{if(e.key==='Enter')ir();if(e.key==='Escape'){dir.blur();pide('pagina')}};
+for(const id of ['nueva','atras','adelante','recargar','estrella','escudo','menu','flotante','extensiones','tienda','minimizar','maximizar','salir'])$('#'+id).onclick=()=>pide(id==='flotante'?'flotar':id);
+$('#borde').onpointerdown=e=>{if(!e.button)pide('estirar')};
+document.oncontextmenu=e=>{if(e.target!==dir)e.preventDefault()};
+document.ondragover=document.ondrop=e=>e.preventDefault();
+$('#pestanas').onwheel=e=>{e.currentTarget.scrollLeft+=e.deltaY};
+// La ventana se pinta de este color mientras no hay página: así no destella.
+function lienzo(){
+  const c=document.createElement('canvas').getContext('2d',{willReadFrequently:true}),e=document.createElement('i');
+  e.style.color='var(--pagina)';document.body.append(e);c.fillStyle=getComputedStyle(e).color;e.remove();c.fillRect(0,0,1,1);
+  pide('lienzo',{texto:'#'+[...c.getImageData(0,0,1,1).data].slice(0,3).map(n=>n.toString(16).padStart(2,'0')).join('')});
+}
+function viste(a){tema(a);lienzo()}
+matchMedia('(prefers-color-scheme:dark)').onchange=lienzo;
+viste({AJUSTES});
+pide('lista');
+</script></html>

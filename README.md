@@ -1,0 +1,30 @@
+# FEROX
+
+Navegador ligero para Windows, escrito en Rust sobre WebView2. *Browse free. Stay protected.*
+
+- Bloquea anuncios y rastreadores con el motor de Brave (`adblock`).
+- Descarga de la memoria las pestañas que no usas.
+- Admite extensiones: de la Chrome Web Store o copiadas de Brave, Chrome o Edge.
+- Colores, fondo, buscador, vídeo flotante y dos pestañas a la vez.
+- Se actualiza solo, y solo acepta versiones firmadas.
+
+## Instalar
+
+1. Baja `ferox.exe` de la [última versión](https://github.com/BenjaminCarnero/ferox/releases/latest).
+2. Abre una terminal en esa carpeta y ejecuta `.\ferox.exe --instalar`. Se copia a tu carpeta de usuario, sin permisos de administrador, y crea un acceso en el menú Inicio.
+
+Windows puede avisar de «editor desconocido»: el programa no lleva un certificado de Windows.
+
+FEROX no envía datos de uso, pero WebView2, el motor de Microsoft, [envía los que considera necesarios](https://learn.microsoft.com/microsoft-edge/webview2/concepts/data-privacy).
+
+## Compilar
+
+Con Rust 1.100 o posterior y las herramientas de C++ de Visual Studio: `cargo build --release`.
+
+Para publicar una versión se sube `version` en `Cargo.toml`, se suben los cambios y se ejecuta `publicar.ps1 -Publicar`. Hace falta la clave privada, que no está en este repositorio.
+
+## Licencia
+
+El código de FEROX es [MPL-2.0](LICENSE). `assets/recursos-ublock.json` viene de [uBlock Origin](https://github.com/gorhill/uBlock) y es [GPL-3.0](LICENSE-GPL). Como va dentro del programa, `ferox.exe` se distribuye bajo la GPL-3.0.
+
+FEROX no tiene relación con Brave, Google, Microsoft ni uBlock Origin.

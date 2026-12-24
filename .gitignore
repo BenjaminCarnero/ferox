@@ -1,0 +1,7 @@
+target/
+.toolchain/
+# Solo para este equipo: perfiles de navegador con sesiones, notas y la versión antigua.
+pruebas/
+docs/
+version-servo/
+Cargo.lock.servo

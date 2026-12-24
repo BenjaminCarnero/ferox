@@ -1,0 +1,218 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><title>Nueva pestaña</title>
+<style>
+{TEMA.CSS}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;background:var(--pagina);color:var(--texto);font:15px/1.5 var(--letra),"Segoe UI",sans-serif}
+#inicio{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 24px}
+.logo{width:96px;height:96px;padding:8px;border-radius:24px;background:#f3f4f6}
+h1{margin:14px 0 2px;font-size:34px;font-weight:800;letter-spacing:8px;text-indent:8px}
+#inicio p{margin:0 0 32px;color:var(--suave)}
+#inicio h2{width:min(720px,100%);margin:28px 0 10px;color:var(--suave);font-size:13px;font-weight:600}
+.sitios{display:grid;grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:8px;width:min(720px,100%)}
+.sitios a{display:grid;justify-items:center;gap:8px;padding:12px 4px;border-radius:12px;font-size:12px}.sitios a:hover{background:var(--caja)}
+.sitios b{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--caja);border:1px solid var(--borde);font-size:19px;color:var(--marca)}
+.sitios span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#inicio #bloqueados{margin:36px 0 0;font-size:13px}#bloqueados b{color:var(--marca)}
+#privada{max-width:560px;margin:0 auto;padding:18vh 24px}
+.total{font-size:44px;font-weight:700;line-height:1.1}
+.fila-m{position:relative}.fila-m::before{content:"";position:absolute;inset:auto auto 0 0;height:2px;width:var(--parte);background:var(--marca)}
+.fila-m time{min-width:70px;text-align:right;color:var(--texto);font-weight:600}
+li button.enlace{flex:1;min-width:0;padding:0;border:0;background:none;text-align:left}
+button.fuerte{background:var(--marca);border-color:var(--marca);color:var(--sobre);font-weight:600}button:disabled{opacity:.45;cursor:default}
+.accesos{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;width:min(720px,100%)}
+.accesos a{padding:12px 14px;border:1px solid var(--borde);border-radius:10px;background:var(--caja);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+a{color:inherit;text-decoration:none}a:hover{color:var(--marca)}
+:focus-visible{outline:2px solid var(--marca);outline-offset:2px}
+main{max-width:860px;margin:0 auto;padding:32px 24px}
+main h2{margin:0;font-size:26px}
+.arriba{display:flex;gap:12px;align-items:center;margin-bottom:20px}
+.arriba input{flex:1;padding:9px 12px;border:1px solid var(--borde);border-radius:8px;background:var(--caja);color:inherit;font:inherit}
+button{padding:8px 12px;border:1px solid var(--borde);border-radius:8px;background:var(--caja);color:inherit;font:inherit;cursor:pointer}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--borde)}
+li a{flex:1;min-width:0}li b,li small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+small,time{color:var(--suave)}time{font-size:13px;white-space:nowrap}
+[data-forma=recta] :is(button,.accesos a,.sitios a,.sitios b,input,.logo,fieldset label,.muestra){border-radius:2px}
+#inicio{position:relative}
+#inicio.degradado{background:radial-gradient(at 15% 0,color-mix(in oklab,var(--marca) 26%,transparent),transparent 55%),radial-gradient(at 95% 100%,color-mix(in oklab,oklch(from var(--tinte) .6 .15 h) 38%,transparent),transparent 60%)}
+#inicio.imagen{background:linear-gradient(color-mix(in oklab,var(--pagina) 52%,transparent),color-mix(in oklab,var(--pagina) 52%,transparent)),var(--imagen) center/cover fixed}
+#inicio.imagen :is(p,h2){color:var(--texto)}#inicio.imagen :is(p,h1,h2,span,#reloj){text-shadow:0 0 3px var(--pagina),0 1px 10px var(--pagina)}
+#reloj{font-size:76px;font-weight:300;line-height:1;font-variant-numeric:tabular-nums;margin-bottom:12px}
+#personaliza{position:absolute;right:20px;bottom:20px}
+#ajustes{max-width:760px}#ajustes h2{margin-bottom:4px}#ajustes>p{margin:0 0 8px;color:var(--suave)}
+#ajustes h3{margin:34px 0 10px;font-size:15px}
+.muestras{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px}
+.muestra{padding:0;overflow:hidden;text-align:left;border-radius:12px}.muestra span{display:block;padding:7px 10px;font-size:13px}
+.muestra i{display:block;height:58px;padding:9px 0 0 9px;background:var(--franja)}.muestra i::before{content:"";display:block;width:52px;height:14px;border-radius:5px 5px 0 0;background:var(--barra)}
+.muestra i::after{content:"";display:block;height:35px;margin-left:-9px;background:radial-gradient(circle 6px at calc(100% - 16px) 50%,var(--marca) 95%,transparent),linear-gradient(var(--campo),var(--campo)) 9px 50%/62% 12px no-repeat,var(--barra)}
+[aria-pressed=true]{border-color:var(--marca);box-shadow:0 0 0 1px var(--marca)}
+.linea{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center}.linea>label{display:flex;gap:10px;align-items:center}
+fieldset{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px;padding:0;border:0}legend{float:left;width:110px;padding:7px 0;color:var(--suave)}
+fieldset label{padding:6px 14px;border:1px solid var(--borde);border-radius:8px;background:var(--caja);cursor:pointer}
+fieldset label:has(:checked){border-color:var(--marca);box-shadow:0 0 0 1px var(--marca)}fieldset label:has(:focus-visible){outline:2px solid var(--marca);outline-offset:2px}
+fieldset input{position:absolute;opacity:0;width:0}
+input[type=color]{width:44px;height:32px;padding:2px;border:1px solid var(--borde);border-radius:8px;background:var(--caja);cursor:pointer}
+input[type=range],input[type=checkbox]{accent-color:var(--marca)}
+select,#otro{padding:8px 10px;border:1px solid var(--borde);border-radius:8px;background:var(--caja);color:inherit;font:inherit}#otro{flex:1;min-width:240px}
+#extensiones h3{margin:28px 0 8px;font-size:15px}#extensiones ul{padding:0}#extensiones li{display:flex;gap:14px;align-items:flex-start;padding:14px;margin:0 0 8px;border:1px solid var(--borde);border-radius:12px;background:var(--caja);list-style:none}
+#extensiones a{color:var(--marca)}
+#extensiones li img{width:32px;height:32px;flex:none}#extensiones li div{flex:1;min-width:0}#extensiones li p{margin:3px 0;color:var(--suave)}#extensiones li .aviso{color:var(--texto);border-left:3px solid var(--marca);padding-left:10px}
+</style>
+<script type="application/json" id="datos">{DATA}</script>
+<script>{TEMA.JS}tema(JSON.parse(document.getElementById('datos').textContent).ajustes)</script>
+<div id="inicio" hidden><div id="reloj" hidden></div><img class="logo" alt="" src="data:image/png;base64,{LOGO}"><h1>FEROX</h1><p lang="en">Browse free. Stay protected.</p><h2 id="t-sitios" hidden>Más visitados</h2><nav class="sitios" aria-label="Más visitados"></nav><h2 id="t-marcadores" hidden>Marcadores</h2><nav class="accesos" aria-label="Marcadores"></nav><p id="bloqueados" hidden></p><button id="personaliza">Personalizar</button></div>
+<section id="privada" hidden><h2>Pestaña privada</h2><p>FEROX no guarda aquí el historial, y borra las cookies y los datos de las webs al cerrar la última pestaña privada.</p><p>Lo que descargues y los marcadores que guardes sí se quedan. Tu proveedor de internet y las webs que visites pueden seguir viendo tu actividad.</p></section>
+<main id="memoria" hidden><div class="arriba"><div style="flex:1"><h2>Memoria</h2><div class="total" aria-live="off">…</div><small></small></div><button id="todas" class="fuerte">Liberar las ocultas</button></div><ul></ul><p><small>Liberar una pestaña no la cierra: vuelve a cargarse al abrirla. No se liberan las que suenan, descargan, tienen texto escrito, están en una llamada, son privadas o pueden mandarte avisos.</small></p></main>
+<main id="ajustes" hidden><h2>Personalizar</h2><p>Los cambios se ven al momento y se guardan solos.</p>
+<h3>Tema</h3><div class="muestras" id="temas"></div>
+<h3>Colores a tu gusto</h3><div class="linea"><label>Tono <input type="color" name="tinte"></label><label>Acento <input type="color" name="acento"></label><label>Intensidad <input type="range" name="fuerza" min="0" max="100"></label></div><p><small>FEROX ajusta la claridad para que el texto se lea con cualquier color.</small></p>
+<h3>Aspecto</h3><div id="opciones"></div>
+<h3>Pestaña nueva</h3><div id="opciones-inicio"></div><div class="linea"><button id="elige">Elegir imagen…</button><button id="quita">Quitar imagen</button><input type="file" id="archivo" accept="image/*" hidden></div><div class="linea" id="partes" style="margin-top:14px"></div>
+<h3>Buscador</h3><div class="linea"><select id="buscador" aria-label="Buscador"></select><input id="otro" hidden aria-label="Dirección del buscador" placeholder="https://ejemplo.com/?q=%s"></div>
+<h3>Volver a empezar</h3><button id="fabrica">Restablecer el aspecto de fábrica</button><p id="version" style="margin-top:34px;color:var(--suave)"></p></main>
+<main id="extensiones" hidden><h2>Extensiones</h2><h3>En FEROX</h3><ul id="mias"></ul><h3>Añadir más</h3><p>Busca en la <a href="https://chromewebstore.google.com/category/extensions">Chrome Web Store</a>: en la página de cada extensión, la barra de FEROX muestra <b>Añadir a FEROX</b>.</p><p><small>También puedes copiar las que ya tienes en Brave, Chrome o Edge. No se copian sus datos ni sus sesiones.</small></p><ul id="otras"></ul></main>
+<main id="lista" hidden><div class="arriba"><h2></h2><input type="search" placeholder="Filtrar" aria-label="Filtrar"><button id="todo">Borrar todo</button></div><ul></ul></main>
+<script>
+const {page,items,sites,blocked,ajustes,imagen}=JSON.parse(document.getElementById('datos').textContent);
+const $=s=>document.querySelector(s),nuevo=(t,x)=>Object.assign(document.createElement(t),x);
+const pide=m=>chrome.webview.postMessage(m);
+let elegido=ajustes;
+const alCambiar=[a=>{elegido=a;tema(a)}];
+if(page!=='ajustes')chrome.webview.addEventListener('message',({data:m})=>{if(m.ajustes)alCambiar.forEach(f=>f(m.ajustes))});
+if(page==='inicio'){
+  const viste=a=>{
+    const i=$('#inicio');i.className=a.fondo==='imagen'&&!imagen?'liso':a.fondo;if(imagen)i.style.setProperty('--imagen',`url(${imagen})`);
+    $('.logo').hidden=$('h1').hidden=$('#inicio p').hidden=!a.logo;$('#reloj').hidden=!a.reloj;
+    $('.sitios').hidden=!a.sitios;$('#t-sitios').hidden=!a.sitios||!sites.length;
+    $('.accesos').hidden=!a.marcadores;$('#t-marcadores').hidden=!a.marcadores||!items.length;
+    $('#bloqueados').hidden=!a.contador||!blocked;
+  };
+  const hora=()=>$('#reloj').textContent=new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'});
+  hora();setInterval(hora,5000);alCambiar.push(viste);viste(ajustes);
+  $('#personaliza').onclick=()=>location.href='/ajustes';
+  $('#inicio').hidden=false;
+  for(const [u,t] of items)$('.accesos').append(nuevo('a',{href:u,textContent:t||u,title:u}));
+  for(const [u,n] of sites){
+    const a=nuevo('a',{href:u,title:u}),letra=nuevo('b',{textContent:n[0].toUpperCase()});
+    letra.ariaHidden=true;a.append(letra,nuevo('span',{textContent:n}));$('.sitios').append(a);
+  }
+  if(blocked){$('#bloqueados').append(nuevo('b',{textContent:blocked.toLocaleString('es')}),' anuncios y rastreadores bloqueados')}
+}else if(page==='ajustes'){
+  $('#ajustes').hidden=false;$('#version').textContent=`FEROX ${JSON.parse($('#datos').textContent).version} · Se actualiza solo`;document.title='Personalizar';
+  const TEMAS=[['Ferox','#5b6170','#ff7d47',40],['Medianoche','#3b4cca','#7aa2ff',55],['Directo','#7c3aed','#b794ff',70],['Bosque','#2f7d4f','#6fd08c',60],['Cereza','#b3264a','#ff7a96',60],['Océano','#0e7490','#4fd1e0',70],['Arena','#a8763e','#f0b35e',55],['Neón','#c026d3','#3df5c4',80],['Grafito','#777777','#d0d0d0',0]];
+  const FILAS={'#opciones':[['modo','Modo',{sistema:'Como Windows',claro:'Claro',oscuro:'Oscuro'}],['forma','Formas',{redonda:'Redondeadas',recta:'Rectas',pastilla:'Pastilla'}],['tamano','Tamaño',{compacta:'Compacto',normal:'Normal',amplia:'Amplio'}],['letra','Letra',{'Segoe UI':'Normal',Bahnschrift:'Técnica',Georgia:'Clásica','Cascadia Mono':'Consola'}]],'#opciones-inicio':[['fondo','Fondo',{liso:'Liso',degradado:'Degradado',imagen:'Imagen'}]]};
+  const PARTES={logo:'Logo',reloj:'Reloj',sitios:'Más visitados',marcadores:'Marcadores',contador:'Anuncios bloqueados'};
+  const BUSCA={Brave:'https://search.brave.com/search?q=%s',Google:'https://www.google.com/search?q=%s',DuckDuckGo:'https://duckduckgo.com/?q=%s',Bing:'https://www.bing.com/search?q=%s'};
+  let a={...ajustes},foto=!!imagen,otro=!Object.values(BUSCA).includes(a.buscador);
+  const cambia=x=>{a={...a,...x};tema(a);pinta();pide({ajustes:a})};
+  for(const [nombre,tinte,acento,fuerza] of TEMAS){
+    const b=nuevo('button',{className:'muestra'}),i=nuevo('i');
+    // Cada muestra calcula sus colores con las mismas reglas que el navegador.
+    i.className='mini';for(const [k,v] of [['tinte',tinte],['acento',acento],['fuerza',fuerza/100]])i.style.setProperty('--'+k,v);
+    b.append(i,nuevo('span',{textContent:nombre}));b.onclick=()=>cambia({tinte,acento,fuerza});b.dataset.clave=[tinte,acento,fuerza];$('#temas').append(b);
+  }
+  for(const [zona,filas] of Object.entries(FILAS))for(const [clave,titulo,opciones] of filas){
+    const f=nuevo('fieldset');f.append(nuevo('legend',{textContent:titulo}));
+    for(const [valor,texto] of Object.entries(opciones)){
+      const l=nuevo('label'),r=nuevo('input',{type:'radio',name:clave,value:valor});
+      if(clave==='letra')l.style.fontFamily=valor;
+      r.onchange=()=>valor==='imagen'&&!foto?$('#archivo').click():cambia({[clave]:valor});l.append(r,texto);f.append(l);
+    }
+    $(zona).append(f);
+  }
+  for(const [clave,texto] of Object.entries(PARTES)){
+    const l=nuevo('label'),c=nuevo('input',{type:'checkbox',name:clave});c.onchange=()=>cambia({[clave]:c.checked});l.append(c,texto);$('#partes').append(l);
+  }
+  for(const [n,u] of Object.entries(BUSCA))$('#buscador').append(new Option(n,u));$('#buscador').append(new Option('Otro…','otro'));
+  $('#buscador').onchange=e=>{otro=e.target.value==='otro';if(otro){pinta();$('#otro').focus()}else cambia({buscador:e.target.value})};
+  $('#otro').onchange=e=>{const v=e.target.value.trim(),bien=/^https?:\/\/[^ ]+$/.test(v)&&v.includes('%s');e.target.setCustomValidity(bien?'':'Tiene que empezar por https:// y llevar %s donde van las palabras');if(e.target.reportValidity())cambia({buscador:v})};
+  for(const e of document.querySelectorAll('.linea input[type=color],.linea input[type=range]'))e.oninput=()=>cambia({[e.name]:e.type==='range'?+e.value:e.value});
+  $('#elige').onclick=()=>$('#archivo').click();
+  $('#archivo').oncancel=pinta;
+  $('#archivo').onchange=async e=>{
+    const [f]=e.target.files;e.target.value='';if(!f)return;
+    try{
+      // Se reduce aquí: una foto de móvil retrasaría cada pestaña nueva.
+      const m=await createImageBitmap(f),k=Math.min(1,1920/m.width,1920/m.height),c=nuevo('canvas',{width:m.width*k,height:m.height*k});
+      c.getContext('2d').drawImage(m,0,0,c.width,c.height);pide({imagen:c.toDataURL('image/jpeg',.82)});foto=true;cambia({fondo:'imagen'});
+    }catch{alert('No se pudo abrir esa imagen. Prueba con un archivo JPG o PNG.');pinta()}
+  };
+  $('#quita').onclick=()=>{foto=false;pide({imagen:null});cambia({fondo:a.fondo==='imagen'?'liso':a.fondo})};
+  $('#fabrica').onclick=()=>{otro=false;cambia({modo:'sistema',tinte:'#5b6170',acento:'#ff7d47',fuerza:40,forma:'redonda',tamano:'normal',letra:'Segoe UI',fondo:'liso',logo:true,reloj:false,sitios:true,marcadores:true,contador:true})};
+  function pinta(){
+    for(const b of $('#temas').children)b.ariaPressed=b.dataset.clave===[a.tinte,a.acento,a.fuerza].join();
+    for(const e of document.querySelectorAll('#ajustes [name]')){if(e.type==='radio')e.checked=a[e.name]===e.value;else if(e.type==='checkbox')e.checked=a[e.name];else e.value=a[e.name]}
+    $('#buscador').value=otro?'otro':a.buscador;$('#otro').hidden=!otro;if(otro&&document.activeElement!==$('#otro'))$('#otro').value=Object.values(BUSCA).includes(a.buscador)?'':a.buscador;
+    $('#quita').disabled=!foto;
+  }
+  pinta();
+}else if(page==='extensiones'){
+  $('#extensiones').hidden=false;document.title='Extensiones';
+  const {mias}=JSON.parse($('#datos').textContent);
+  const fila=(e,mia)=>{
+    const li=nuevo('li'),d=nuevo('div'),b=nuevo('button',{textContent:mia?'Quitar':mias.some(m=>m.id===e.id)?'Actualizar':'Añadir'});
+    if(e.icono)li.append(nuevo('img',{src:e.icono,alt:''}));
+    d.append(nuevo('b',{textContent:e.nombre}),nuevo('small',{textContent:` ${e.version}${mia?'':' · '+e.origen}`}),nuevo('p',{textContent:e.descripcion}));
+    if(e.permisos.length)d.append(nuevo('p',{textContent:'Podrá: '+e.permisos.join(' · ')}));
+    if(e.nuevos?.length)d.append(nuevo('p',{className:'aviso',textContent:'La versión nueva pide además: '+e.nuevos.join(', ')}));
+    if(e.captura)d.append(nuevo('p',{textContent:'Funciona del todo después de reabrir FEROX.'}));
+    if(e.aviso)d.append(nuevo('p',{className:'aviso',textContent:e.aviso}));
+    b.ariaLabel=b.textContent+' '+e.nombre;
+    b.onclick=()=>{if(e.aviso&&!mia&&!confirm(e.aviso+'\n\n¿Añadirla igualmente?'))return;b.disabled=true;b.textContent='Un momento…';pide({extension:e.id,orden:mia?'quitar':'anadir'})};
+    li.append(d,b);return li;
+  };
+  $('#mias').append(...mias.map(e=>fila(e,true)));$('#otras').append(...items.map(e=>fila(e,false)));
+  if(!mias.length)$('#mias').append(nuevo('p',{textContent:'Todavía no hay ninguna.'}));
+  if(!items.length)$('#otras').append(nuevo('p',{textContent:'No hay más extensiones que añadir.'}));
+}else if(page==='privada'){
+  $('#privada').hidden=false;document.title='Pestaña privada';
+}else if(page==='memoria'){
+  $('#memoria').hidden=false;document.title='Memoria';
+  const lista=$('#memoria ul'),filas=new Map();
+  const mide=()=>{if(!document.hidden)pide({medir:true})};
+  const libera=id=>{pide({liberar:id});setTimeout(mide,400)};
+  $('#todas').onclick=()=>libera(null);
+  chrome.webview.addEventListener('message',({data:m})=>{
+    $('.total').textContent=m.total.toLocaleString('es')+' MB';
+    $('#memoria small').textContent=`${m.shared.toLocaleString('es')} MB son de FEROX y el motor; el resto, de tus pestañas`;
+    $('#todas').disabled=!m.tabs.some(t=>t.loaded&&!t.busy);
+    m.tabs.sort((a,b)=>b.mb-a.mb);
+    for(const [id,li] of filas)if(!m.tabs.some(t=>t.id===id)){li.remove();filas.delete(id)}
+    m.tabs.forEach((t,n)=>{
+      let li=filas.get(t.id);
+      if(!li){
+        li=nuevo('li',{className:'fila-m'});
+        const ver=nuevo('button',{className:'enlace',title:'Ir a esta pestaña'}),suelta=nuevo('button',{textContent:'Liberar'});
+        ver.append(nuevo('b'),nuevo('small'));ver.onclick=()=>pide({ver:t.id});suelta.onclick=()=>libera(t.id);
+        li.append(ver,nuevo('time'),suelta);filas.set(t.id,li);
+      }
+      const [ver,mb,suelta]=li.children;
+      ver.firstChild.textContent=t.title;
+      ver.lastChild.textContent=!t.loaded?'Liberada':t.busy?'En uso':t.paused?'En pausa':'Cargada';
+      mb.textContent=t.loaded?t.mb.toLocaleString('es')+' MB':'—';
+      suelta.disabled=!t.loaded||t.busy;suelta.ariaLabel='Liberar '+t.title;
+      li.style.setProperty('--parte',100*t.mb/Math.max(m.total,1)+'%');
+      if(lista.children[n]!==li)lista.insertBefore(li,lista.children[n]||null);
+    });
+  });
+  mide();setInterval(mide,2000);document.onvisibilitychange=mide;
+}else{
+  $('#lista').hidden=false;
+  const historial=page==='historial';
+  document.title=$('#lista h2').textContent=historial?'Historial':'Marcadores';
+  $('#todo').hidden=!historial;
+  $('#todo').onclick=()=>{if(confirm('¿Borrar todo el historial?')){pide({borrar:null});$('#lista ul').replaceChildren()}};
+  for(const [u,t,s] of items){
+    const li=nuevo('li'),a=nuevo('a',{href:u});
+    a.append(nuevo('b',{textContent:t||u}),nuevo('small',{textContent:u}));
+    li.append(a);
+    if(s)li.append(nuevo('time',{textContent:new Date(s*1000).toLocaleString('es',{dateStyle:'short',timeStyle:'short'})}));
+    const x=nuevo('button',{textContent:'Quitar',ariaLabel:'Quitar '+(t||u)});
+    x.onclick=()=>{pide(historial?{borrar:u}:{marcador:u});li.remove()};
+    li.append(x);$('#lista ul').append(li);
+  }
+  if(!items.length)$('#lista ul').append(nuevo('li',{textContent:historial?'Todavía no hay historial.':'Todavía no hay marcadores. Pulsa la estrella de la barra para guardar una página.'}));
+  $('#lista input').oninput=e=>{const q=e.target.value.toLowerCase();for(const li of $('#lista ul').children)li.hidden=!li.textContent.toLowerCase().includes(q)};
+}
+</script></html>
