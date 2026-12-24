@@ -3,6 +3,7 @@
 Navegador ligero para Windows, escrito en Rust sobre WebView2. *Browse free. Stay protected.*
 
 - Bloquea anuncios y rastreadores con el motor de Brave (`adblock`).
+- Volumen de cada pestaña, del 0 al 600 %, en cualquier web.
 - Oculta para siempre lo que no quieras ver de una web: clic derecho, «Ocultar esto…».
 - Descarga de la memoria las pestañas que no usas.
 - Admite extensiones: de la Chrome Web Store o copiadas de Brave, Chrome o Edge.

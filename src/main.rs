@@ -10,6 +10,7 @@ mod store;
 mod system;
 mod tab;
 mod update;
+mod volume;
 
 use std::process::{Command, ExitCode};
 

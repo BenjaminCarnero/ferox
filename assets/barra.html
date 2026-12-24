@@ -11,7 +11,7 @@ body{display:flex;flex-direction:column;background:var(--franja);color:var(--tex
 [data-forma=pastilla] #fila{border-top:0}
 #tiras{height:var(--tiras,38px);display:flex;align-items:flex-end;padding-left:8px;gap:2px;app-region:drag}
 #pestanas{display:flex;align-items:flex-end;height:100%;gap:2px;min-width:0;overflow-x:auto;scrollbar-width:none}
-.p,#nueva,.v,#borde{app-region:no-drag}
+.p,#nueva,.v,#mando,#borde{app-region:no-drag}
 .p{position:relative;container-type:inline-size;display:flex;align-items:center;gap:7px;flex:0 1 auto;width:220px;min-width:52px;height:var(--tira,32px);padding:0 6px 0 10px;border-radius:9px 9px 0 0;color:var(--suave)}
 .p:hover{background:var(--encima)}.p.activa{background:var(--barra);color:var(--texto);min-width:120px}
 .p.dormida{opacity:.75}
@@ -41,11 +41,15 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 #dir{flex:1;min-width:80px;height:var(--boton,32px);padding:0 14px;border:0;border-radius:16px;background:var(--campo);color:inherit;font:14px var(--letra),"Segoe UI",sans-serif;user-select:text}
 #dir::-webkit-calendar-picker-indicator{display:none!important}
 .p.lado{box-shadow:inset 0 -2px var(--marca)}
-#flotante[hidden],#extensiones[hidden]{display:none}
+:is(#flotante,#extensiones,#volumen,#mando)[hidden]{display:none}
+#volumen.si{color:var(--marca)}#mando{display:flex;align-items:center;gap:6px;flex:none;align-self:flex-start;margin-top:3px;padding:0 4px 0 12px;height:26px;border-radius:13px;background:var(--campo)}
+#mando input{width:clamp(70px,16vw,180px);accent-color:var(--marca)}#cien{width:52px;height:24px;font-variant-numeric:tabular-nums}
 #escudo{width:auto;padding:0 10px;display:flex;gap:6px;color:var(--marca);font-weight:600}#escudo.no{color:var(--suave)}
 #estrella.si svg{fill:var(--marca);stroke:var(--marca)}
 </style>
 <div id="tiras"><div id="pestanas" role="tablist" aria-label="Pestañas"></div><button id="nueva" title="Nueva pestaña (Ctrl+T)" aria-label="Nueva pestaña"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><div id="asa"></div>
+<div id="mando" hidden role="group" aria-label="Volumen de la pestaña"><input type="range" min="0" max="200" value="100" list="normal" aria-label="Volumen"><datalist id="normal"><option value="100"></datalist><button id="cien" title="Volver al 100 %">100 %</button></div>
+<button class="v" id="volumen" hidden aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 9.500v5h3.500L12 19V5L7.500 9.500zM15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/></svg></button>
 <button class="v" id="minimizar" title="Minimizar" aria-label="Minimizar">&#xE921;</button><button class="v" id="maximizar"></button><button class="v" id="salir" title="Cerrar" aria-label="Cerrar FEROX">&#xE8BB;</button><div id="borde"></div></div>
 <div id="fila">
 <button id="atras" title="Atrás (Alt+Izquierda)" aria-label="Atrás"><svg viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></svg></button>
@@ -93,6 +97,14 @@ function pestana(id){
   e.oncontextmenu=()=>pide('opciones',{id});
   return e;
 }
+// La primera mitad del mando va del 0 al 100 %; la segunda, hasta el 600 %.
+const mando=$('#mando input'),porciento=()=>mando.value<=100?+mando.value:100+(mando.value-100)*5;
+let moviendo=false;
+function ponMando(v){
+  mando.value=v<=100?v:100+(v-100)/5;$('#cien').textContent=mando.ariaValueText=v+' %';
+  $('#volumen').classList.toggle('si',v!==100);$('#volumen').title=$('#volumen').ariaLabel=`Volumen de la pestaña: ${v} %`;
+}
+function abreMando(si){$('#mando').hidden=!si;$('#volumen').ariaExpanded=si;if(!si)moviendo=false}
 function pinta(m){
   const lista=$('#pestanas'),vivas=new Set(m.tabs.map(t=>t.id));
   for(const [id,e] of vistas)if(!vivas.has(id)){e.remove();vistas.delete(id)}
@@ -118,6 +130,11 @@ function pinta(m){
   if(cambia)vistas.get(activa)?.scrollIntoView({block:'nearest',inline:'nearest'});
   if(cambia)editando=false;
   if(!editando&&dir.value!==url){dir.value=url;if(document.activeElement===dir)dir.select()}
+  const actual=m.tabs.find(t=>t.id===m.active);
+  if(cambia)abreMando(false);
+  $('#volumen').hidden=!actual||actual.own||actual.private||!(actual.audio||actual.volume!==100||!$('#mando').hidden);
+  if($('#volumen').hidden)abreMando(false);
+  if(!moviendo)ponMando(actual?.volume??100);
   $('#flotante').hidden=!m.tabs.some(t=>t.id===m.active&&t.audio);
   $('#menu').classList.toggle('nueva',!!m.version);$('#menu').title=$('#menu').ariaLabel=m.version?`Menú: hay una versión nueva, la ${m.version}`:'Menú';
   const tienda=$('#tienda');tienda.hidden=m.tienda==null;tienda.disabled=!!m.tienda;tienda.textContent=m.tienda?'Bajando…':'Añadir a FEROX';
@@ -135,6 +152,7 @@ function pinta(m){
 chrome.webview.addEventListener('message',({data:m})=>{
   if(m.tabs)pinta(m);
   if(m.ajustes)viste(m.ajustes);
+  if(m.volumen){$('#volumen').hidden=false;abreMando(true);mando.focus()}
   if(m.focus){dir.focus();dir.select()}
   if(m.ideas)$('#ideas').replaceChildren(...m.ideas.map(([value,label])=>Object.assign(document.createElement('option'),{value,label})));
   // Solo si no se ha seguido escribiendo; lo añadido queda seleccionado para poder pisarlo.
@@ -148,6 +166,11 @@ dir.onblur=()=>{editando=false;dir.value=url};
 dir.oninput=e=>{editando=true;completa=null;borrando=e.isComposing||!!e.inputType?.startsWith('delete');if(!e.inputType||e.inputType==='insertReplacementText')return ir(true);pide('ideas',{texto:dir.value})};
 dir.onkeydown=e=>{if(e.key==='Enter')ir();if(e.key==='Escape'){dir.blur();pide('pagina')}};
 for(const id of ['nueva','atras','adelante','recargar','estrella','escudo','menu','flotante','extensiones','tienda','minimizar','maximizar','salir'])$('#'+id).onclick=()=>pide(id==='flotante'?'flotar':id);
+$('#volumen').onclick=()=>{abreMando($('#mando').hidden);if(!$('#mando').hidden)mando.focus()};
+mando.oninput=()=>{moviendo=true;const valor=porciento();ponMando(valor);pide('volumen',{id:activa,valor})};
+mando.onchange=()=>{moviendo=false;pide('volumen',{id:activa,valor:porciento(),fin:true})};
+$('#cien').onclick=()=>{ponMando(100);pide('volumen',{id:activa,valor:100,fin:true})};
+$('#mando').onkeydown=e=>{if(e.key==='Escape'){abreMando(false);pide('pagina')}};
 $('#borde').onpointerdown=e=>{if(!e.button)pide('estirar')};
 document.oncontextmenu=e=>{if(e.target!==dir)e.preventDefault()};
 document.ondragover=document.ondrop=e=>e.preventDefault();

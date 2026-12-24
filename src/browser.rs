@@ -20,7 +20,7 @@ use winit::platform::windows::IconExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Theme, Window, WindowId};
 
-use crate::{extensions, pages, settings};
+use crate::{extensions, pages, settings, volume};
 use crate::shields::{Shields, data_dir, replace};
 use crate::store::{Store, load_session, save_session};
 use crate::system;
@@ -61,6 +61,15 @@ struct Tab {
     guess: Option<String>,
     /// No deja historial ni sesión guardada, y sus cookies se borran al cerrar la última.
     private: bool,
+    /// Volumen en tanto por ciento: 100 es el de la página.
+    volume: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mixing {
+    Off,
+    Opening,
+    Open,
 }
 
 pub struct App {
@@ -83,8 +92,9 @@ pub struct App {
     /// Se está arrastrando la separación.
     resizing: bool,
     extensions: Vec<Value>,
-    /// La extensión que puede captar sonido: el motor la fija al arrancar.
-    listener: Option<String>,
+    /// Página oculta que cambia el volumen de las pestañas; solo mientras hace falta.
+    mixer: Option<View>,
+    mixing: Mixing,
     /// La que se está bajando de la tienda.
     downloading: Option<String>,
     /// Versión de FEROX que se usará al volver a abrir.
@@ -232,7 +242,8 @@ impl App {
             side_width: 420.0,
             resizing: false,
             extensions: extensions::prepare(),
-            listener: None,
+            mixer: None,
+            mixing: Mixing::Off,
             downloading: None,
             updated: None,
             popup: None,
@@ -359,12 +370,12 @@ impl App {
         ));
         let folder = HSTRING::from(data_dir().join("Perfil").as_path());
         let options = CoreWebView2EnvironmentOptions::default();
-        self.listener = extensions::listener(&self.extensions).map(str::to_string);
         // Sin esto el motor no deja captar el sonido: espera un clic en un botón que solo tiene Chrome.
-        let arguments = self.listener.as_ref().map(|id| format!("--allowlisted-extension-id={id}"));
+        // shortcut: Chromium admite una sola extensión, así que las del usuario no pueden captar.
+        let arguments = format!("--allowlisted-extension-id={}", volume::ID);
         unsafe {
             options.set_are_browser_extensions_enabled(true);
-            options.set_additional_browser_arguments(arguments.unwrap_or_default());
+            options.set_additional_browser_arguments(arguments);
         }
         let options: ICoreWebView2EnvironmentOptions = options.into();
         let started = unsafe {
@@ -444,6 +455,7 @@ impl App {
             crashed: None,
             guess: None,
             private,
+            volume: 100,
         };
         // Lo abierto desde una página va detrás de ella y de lo que ya abrió; lo demás, al final.
         let at = opener.and_then(|o| self.index(o)).map_or(self.tabs.len(), |i| {
@@ -614,6 +626,7 @@ impl App {
         if !tab.private && !tab.url.starts_with(pages::ORIGIN) {
             self.closed.push((tab.url, tab.title));
         }
+        self.rest_mixer();
         self.layout();
     }
 
@@ -627,6 +640,7 @@ impl App {
         }
         self.save_session();
         self.close_popup();
+        self.close_mixer();
         let Some(bar) = self.bar.as_ref() else { return event_loop.exit() };
         // La ventana desaparece ya; el proceso espera a que el motor guarde lo pendiente.
         self.quitting = Some(Instant::now() + QUIT_LIMIT);
@@ -720,6 +734,7 @@ impl App {
                 crashed: None,
                 guess: None,
                 private: false,
+                volume: 100,
             });
             if i == active || self.active == 0 {
                 self.active = self.last_id;
@@ -783,6 +798,7 @@ impl App {
                 "audio": t.view.as_ref().is_some_and(View::is_playing),
                 "muted": t.view.as_ref().is_some_and(View::is_muted),
                 "private": t.private,
+                "volume": t.volume,
                 "side": self.side == Some(t.id),
                 "own": t.url.starts_with(pages::ORIGIN),
             })).collect::<Vec<_>>(),
@@ -854,11 +870,8 @@ impl App {
                 }
             },
             "salir" => self.quit(event_loop),
-            "sonido" => {
-                if let Some(view) = self.tab(id).and_then(|t| t.view.as_ref()) {
-                    view.toggle_mute();
-                }
-            },
+            "sonido" => self.toggle_mute(id),
+            "volumen" => self.set_volume(id, message["valor"].as_u64().unwrap_or(100), message["fin"] == true),
             "opciones" => self.tab_menu(id, event_loop),
             "flotar" => self.shortcut(Shortcut::Float, event_loop),
             "lienzo" => {
@@ -922,7 +935,7 @@ impl App {
                 }
             },
             "menu" => self.menu(event_loop),
-            "extensiones" => self.extension_menu(event_loop),
+            "extensiones" => self.extension_menu(),
             "tienda" => self.download_extension(),
             _ => {},
         }
@@ -946,6 +959,7 @@ impl App {
             ("Memoria por pestaña\tMayús+Esc", Some(Shortcut::Memory)),
             ("", None),
             ("Vídeo flotante\tAlt+P", Some(Shortcut::Float)),
+            ("Volumen de esta pestaña…", Some(Shortcut::Volume)),
             ("Ver esta pestaña al lado\tAlt+L", Some(Shortcut::Side)),
             ("Buscar en la página\tCtrl+F", Some(Shortcut::Find)),
             ("Imprimir…\tCtrl+P", Some(Shortcut::Print)),
@@ -960,6 +974,7 @@ impl App {
         orders.retain(|(_, order)| match order {
             Some(Shortcut::Hide) => host.is_some(),
             Some(Shortcut::Unhide) => hidden > 0,
+            Some(Shortcut::Volume) => host.is_some() && self.active_tab().is_some_and(|t| !t.private),
             _ => true,
         });
         if let Some(restart) = &restart {
@@ -1034,36 +1049,81 @@ impl App {
         }
     }
 
-    /// Si esta extensión necesita reabrir FEROX para captar sonido, lo ofrece. Cierto si se reabre.
-    fn offer_restart(&mut self, id: &str, event_loop: &ActiveEventLoop) -> bool {
-        if extensions::listener(&self.extensions) != Some(id) || self.listener.as_deref() == Some(id) {
-            return false;
+    /// Cambia el volumen de una pestaña. `done`: es el definitivo, no un paso mientras se arrastra el mando.
+    fn set_volume(&mut self, id: TabId, percent: u64, done: bool) {
+        // El motor no deja captar las privadas.
+        let Some(tab) = self.tab(id).filter(|t| !t.private) else { return };
+        tab.volume = percent.min(volume::MAX);
+        self.mix(id, done);
+        if done {
+            self.rest_mixer();
         }
-        let name = self.extensions.iter().find(|e| e["id"] == id).and_then(|e| e["nombre"].as_str()).unwrap_or(id);
-        let question = format!(
-            "«{name}» no puede captar el sonido hasta que se reabra FEROX.\n\n\
-             Volverán tus pestañas, menos las privadas. ¿Reabrirlo ahora?"
-        );
-        if !system::confirm(self.hwnd(), &question) {
-            return false;
-        }
-        self.shortcut(Shortcut::Restart, event_loop);
-        self.quitting.is_some()
     }
 
-    fn extension_menu(&mut self, event_loop: &ActiveEventLoop) {
-        let list: Vec<(&str, &str, &str)> = self.extensions.iter()
-            .filter_map(|e| Some((e["nombre"].as_str()?, e["pagina"].as_str()?, e["id"].as_str()?)))
+    fn toggle_mute(&mut self, id: TabId) {
+        if let Some(view) = self.tab(id).and_then(|t| t.view.as_ref()) {
+            view.toggle_mute();
+            self.mix(id, false);
+        }
+    }
+
+    /// Aplica el volumen de una pestaña; la primera vez prepara la página que lo hace.
+    fn mix(&mut self, id: TabId, done: bool) {
+        let Some(tab) = self.index(id).map(|i| &self.tabs[i]) else { return };
+        match (&self.mixer, &tab.view, &self.bar) {
+            (Some(mixer), Some(view), _) if self.mixing == Mixing::Open => {
+                // Silenciada, el motor la calla solo a ella, no a lo que se capta.
+                let percent = if view.is_muted() { 0 } else { tab.volume };
+                volume::set(&self.shared, mixer, view, id, percent, done);
+            },
+            (None, _, Some(bar)) if self.mixing == Mixing::Off && tab.volume != 100 => {
+                self.mixing = Mixing::Opening;
+                if let Err(error) = volume::load(&self.shared, &bar.web) {
+                    self.shared.send(Msg::VolumeLoaded(Err(error)));
+                }
+            },
+            _ => {}, // al abrirse se ponen todas
+        }
+    }
+
+    fn on_mixer_ready(&mut self, controller: ICoreWebView2Controller) -> Result<()> {
+        let Some(environment) = self.environment.clone() else { return Ok(()) };
+        let view = View::new(environment, controller)?;
+        volume::open(&self.shared, &view)?;
+        self.mixer = Some(view);
+        Ok(())
+    }
+
+    /// Sin ninguna pestaña con el volumen cambiado, la página que lo hace no gasta memoria.
+    fn rest_mixer(&mut self) {
+        if self.mixing == Mixing::Open && self.tabs.iter().all(|t| t.volume == 100) {
+            self.close_mixer();
+        }
+    }
+
+    fn close_mixer(&mut self) {
+        if let Some(mixer) = self.mixer.take() {
+            let _ = unsafe { mixer.controller.Close() };
+        }
+        self.mixing = Mixing::Off;
+    }
+
+    fn no_volume(&mut self, error: &str) {
+        self.close_mixer();
+        self.tabs.iter_mut().for_each(|t| t.volume = 100);
+        system::message(self.hwnd(), &format!("No se pudo cambiar el volumen.\n{error}"));
+    }
+
+    fn extension_menu(&mut self) {
+        let list: Vec<(&str, &str)> = self.extensions.iter()
+            .filter_map(|e| Some((e["nombre"].as_str()?, e["pagina"].as_str()?)))
             .collect();
-        let mut labels: Vec<&str> = list.iter().map(|(name, ..)| *name).collect();
+        let mut labels: Vec<&str> = list.iter().map(|(name, _)| *name).collect();
         labels.extend(["", "Administrar extensiones…"]);
         let Some(picked) = system::menu(self.hwnd(), &labels, true) else { return };
-        let Some((url, id)) = list.get(picked).map(|(_, url, id)| (url.to_string(), id.to_string())) else {
+        let Some(url) = list.get(picked).map(|(_, url)| url.to_string()) else {
             return self.show_page(pages::EXTENSIONS);
         };
-        if self.offer_restart(&id, event_loop) {
-            return;
-        }
         self.popup_url = url;
         self.close_popup();
         self.create_controller(false, Msg::PopupReady);
@@ -1134,11 +1194,7 @@ impl App {
                 self.focus_address = false;
                 self.open_from(Some(id), &url, false, private, None);
             },
-            Some(2) => {
-                if let Some(view) = self.tab(id).and_then(|t| t.view.as_ref()) {
-                    view.toggle_mute();
-                }
-            },
+            Some(2) => self.toggle_mute(id),
             Some(3) => self.set_side(Some(id).filter(|_| self.side != Some(id))),
             Some(5) => self.close_tab(id, event_loop),
             Some(6) => ids(self).into_iter().filter(|i| *i != id).for_each(|i| self.close_tab(i, event_loop)),
@@ -1272,6 +1328,12 @@ impl App {
                     view.float_video(&self.shared);
                 }
             },
+            Shortcut::Volume => {
+                if let Some(bar) = &self.bar {
+                    let _ = unsafe { bar.controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+                }
+                self.tell_bar(&json!({"volumen": true}));
+            },
             Shortcut::Hide => self.shared.send(Msg::Hide(self.active, "null".into())),
             Shortcut::Unhide => self.shared.send(Msg::Unhide(self.active, false)),
             Shortcut::Private => self.open_private_tab(),
@@ -1347,6 +1409,9 @@ impl App {
             None => view.navigate(&tab.url),
         }
         tab.view = Some(view);
+        if tab.volume != 100 {
+            self.mix(id, true); // se había descargado de la memoria
+        }
         self.layout();
         if active {
             self.focus();
@@ -1446,13 +1511,9 @@ impl App {
                 if let Some(error) = error {
                     system::message(self.hwnd(), &format!("La extensión ha dado un error.\n{error}"));
                 }
-                let before = std::mem::replace(&mut self.extensions, extensions::installed());
+                self.extensions = extensions::installed();
                 for view in self.tabs.iter().filter(|t| t.url == pages::EXTENSIONS).filter_map(|t| t.view.as_ref()) {
                     view.navigate(pages::EXTENSIONS);
-                }
-                let listener = extensions::listener(&self.extensions).map(str::to_string);
-                if let Some(id) = listener.filter(|id| extensions::listener(&before) != Some(id)) {
-                    self.offer_restart(&id, event_loop);
                 }
             },
             Msg::PopupReady(ready) => {
@@ -1468,6 +1529,28 @@ impl App {
             // Al cambiar una por otra, el aviso de la vieja llega con la nueva ya puesta.
             Msg::PopupClosed if self.popup_since.elapsed() < Duration::from_millis(300) => {},
             Msg::PopupClosed => self.close_popup(),
+            Msg::VolumeLoaded(Ok(())) => self.create_controller(false, Msg::VolumeReady),
+            Msg::VolumeReady(ready) if self.quitting.is_none() => {
+                if let Err(error) = ready.and_then(|controller| self.on_mixer_ready(controller)) {
+                    self.no_volume(&error.to_string());
+                }
+            },
+            Msg::VolumeReady(ready) => {
+                let _ = ready.map(|controller| unsafe { controller.Close() });
+            },
+            Msg::VolumeOpen => {
+                if let Some(mixer) = &self.mixer {
+                    volume::start(mixer);
+                    self.mixing = Mixing::Open;
+                }
+                let changed: Vec<TabId> = self.tabs.iter().filter(|t| t.volume != 100).map(|t| t.id).collect();
+                changed.into_iter().for_each(|id| self.mix(id, true));
+                self.rest_mixer();
+            },
+            Msg::VolumeLoaded(Err(error)) => self.no_volume(&error.to_string()),
+            // Al arrastrar el mando fallan varias seguidas: basta un aviso.
+            Msg::NoVolume(id, error) if self.tab(id).is_some_and(|t| t.volume != 100) => self.no_volume(&error),
+            Msg::NoVolume(..) => {},
             Msg::NoVideo => system::message(self.hwnd(), "No hay ningún vídeo que se pueda sacar de esta página."),
             Msg::Page(_, message) if message["ajustes"].is_object() => {
                 let mut chosen = settings::clean(&message["ajustes"]);
@@ -1661,6 +1744,7 @@ impl App {
                 }
                 self.bar = None;
                 self.bar_ready = false;
+                self.close_mixer();
                 for id in self.tabs.iter().map(|t| t.id).collect::<Vec<_>>() {
                     self.discard(id);
                     self.tab(id).expect("pestaña").creating = false;

@@ -156,7 +156,7 @@ if(page==='inicio'){
     d.append(nuevo('b',{textContent:e.nombre}),nuevo('small',{textContent:` ${e.version}${mia?'':' · '+e.origen}`}),nuevo('p',{textContent:e.descripcion}));
     if(e.permisos.length)d.append(nuevo('p',{textContent:'Podrá: '+e.permisos.join(' · ')}));
     if(e.nuevos?.length)d.append(nuevo('p',{className:'aviso',textContent:'La versión nueva pide además: '+e.nuevos.join(', ')}));
-    if(e.captura)d.append(nuevo('p',{textContent:'Funciona del todo después de reabrir FEROX.'}));
+    if(e.captura)d.append(nuevo('p',{textContent:'No puede captar el sonido: solo puede hacerlo el control de volumen que FEROX ya lleva.'}));
     if(e.aviso)d.append(nuevo('p',{className:'aviso',textContent:e.aviso}));
     b.ariaLabel=b.textContent+' '+e.nombre;
     b.onclick=()=>{if(e.aviso&&!mia&&!confirm(e.aviso+'\n\n¿Añadirla igualmente?'))return;b.disabled=true;b.textContent='Un momento…';pide({extension:e.id,orden:mia?'quitar':'anadir'})};

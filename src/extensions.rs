@@ -269,7 +269,7 @@ fn install(from: &Path, to: &Path) -> std::result::Result<(), String> {
     done
 }
 
-fn profile(web: &ICoreWebView2) -> Result<ICoreWebView2Profile7> {
+pub fn profile(web: &ICoreWebView2) -> Result<ICoreWebView2Profile7> {
     unsafe { web.cast::<ICoreWebView2_13>()?.Profile()?.cast() }
 }
 
@@ -287,7 +287,7 @@ fn load(shared: &Rc<Shared>, web: &ICoreWebView2, id: &str, fresh: bool) -> Resu
 }
 
 /// Pasa a `then` cada extensión que tiene cargada el motor.
-fn loaded(web: &ICoreWebView2, then: impl Fn(Vec<(String, ICoreWebView2BrowserExtension)>) + 'static) -> Result<()> {
+pub fn loaded(web: &ICoreWebView2, then: impl Fn(Vec<(String, ICoreWebView2BrowserExtension)>) + 'static) -> Result<()> {
     let done = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |result, list| {
         result?;
         let Some(list) = list else { return Ok(()) };
@@ -341,7 +341,7 @@ pub fn question(id: &str) -> Option<String> {
     let powers: Vec<String> = strings(&found["permisos"]).map(|p| format!("• {p}")).collect();
     let powers = if powers.is_empty() { "No pide permisos especiales.".into() } else { format!("Podrá:\n{}", powers.join("\n")) };
     let warning = found["aviso"].as_str().map_or(String::new(), |w| format!("CUIDADO: {w}\n\n"));
-    let later = if found["captura"] == true { "\n\nPara que funcione habrá que reabrir FEROX." } else { "" };
+    let later = if found["captura"] == true { "\n\nNo podrá captar el sonido: solo puede hacerlo el control de volumen que FEROX ya lleva." } else { "" };
     Some(format!("¿Añadir «{}» a FEROX?\n\n{warning}{powers}{later}", found["nombre"].as_str()?))
 }
 
@@ -482,12 +482,6 @@ pub fn remove(shared: &Rc<Shared>, web: &ICoreWebView2, id: &str) -> std::result
         }
     })
     .map_err(|e| e.to_string())
-}
-
-/// La extensión a la que se deja captar el sonido.
-/// shortcut: Chromium admite una sola; si hay más, vale la primera.
-pub fn listener(installed: &[Value]) -> Option<&str> {
-    installed.iter().find(|e| e["captura"] == true).and_then(|e| e["id"].as_str())
 }
 
 /// Para la ventanita de una extensión: avisa de su tamaño, y al preguntar por la pestaña activa se

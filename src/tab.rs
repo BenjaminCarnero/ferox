@@ -53,6 +53,11 @@ pub enum Msg {
     PopupReady(Result<ICoreWebView2Controller>),
     PopupSize(f64, f64),
     PopupClosed,
+    /// El control de volumen: su extensión está cargada, su página está creada y ya admite órdenes.
+    VolumeLoaded(Result<()>),
+    VolumeReady(Result<ICoreWebView2Controller>),
+    VolumeOpen,
+    NoVolume(TabId, String),
     /// Se pidió el vídeo flotante y no hay ninguno.
     NoVideo,
     Search(TabId, String),
@@ -140,6 +145,8 @@ pub enum Shortcut {
     Extensions,
     /// Saca el vídeo de la página a una ventana pequeña, siempre visible.
     Float,
+    /// Enseña el mando del volumen.
+    Volume,
     /// Deja la pestaña a la vista, al lado de las demás.
     Side,
     /// Elegir una parte de la página para no verla más.
@@ -311,7 +318,7 @@ fn add_css(css: &str) -> String {
 }
 
 /// Llama a un método de las herramientas de desarrollo del motor.
-fn devtools(web: &ICoreWebView2, method: &str, params: &Value, then: impl FnOnce(Value) + 'static) {
+pub fn devtools(web: &ICoreWebView2, method: &str, params: &Value, then: impl FnOnce(Value) + 'static) {
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, json| {
         then(serde_json::from_str(&json).unwrap_or(Value::Null));
         Ok(())
