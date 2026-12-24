@@ -341,7 +341,7 @@ pub fn question(id: &str) -> Option<String> {
     let powers: Vec<String> = strings(&found["permisos"]).map(|p| format!("• {p}")).collect();
     let powers = if powers.is_empty() { "No pide permisos especiales.".into() } else { format!("Podrá:\n{}", powers.join("\n")) };
     let warning = found["aviso"].as_str().map_or(String::new(), |w| format!("CUIDADO: {w}\n\n"));
-    let later = if found["captura"] == true { "\n\nFuncionará del todo después de reabrir FEROX." } else { "" };
+    let later = if found["captura"] == true { "\n\nPara que funcione habrá que reabrir FEROX." } else { "" };
     Some(format!("¿Añadir «{}» a FEROX?\n\n{warning}{powers}{later}", found["nombre"].as_str()?))
 }
 
@@ -484,14 +484,10 @@ pub fn remove(shared: &Rc<Shared>, web: &ICoreWebView2, id: &str) -> std::result
     .map_err(|e| e.to_string())
 }
 
-/// Sin esto el motor no deja capturar el sonido: espera un clic en un botón que solo tiene Chrome.
-/// shortcut: Chromium admite una sola extensión; si hay más, vale la primera.
-pub fn engine_arguments(installed: &[Value]) -> String {
-    installed
-        .iter()
-        .find(|e| e["captura"] == true)
-        .and_then(|e| e["id"].as_str())
-        .map_or(String::new(), |id| format!("--allowlisted-extension-id={id}"))
+/// La extensión a la que se deja captar el sonido.
+/// shortcut: Chromium admite una sola; si hay más, vale la primera.
+pub fn listener(installed: &[Value]) -> Option<&str> {
+    installed.iter().find(|e| e["captura"] == true).and_then(|e| e["id"].as_str())
 }
 
 /// Para la ventanita de una extensión: avisa de su tamaño, y al preguntar por la pestaña activa se

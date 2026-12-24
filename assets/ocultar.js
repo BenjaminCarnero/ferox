@@ -3,11 +3,13 @@
   document.querySelector('ferox-ocultar')?.dispatchEvent(new Event('cancel'));
   const host = document.createElement('ferox-ocultar'), root = host.attachShadow({mode: 'closed'});
   const sheet = new CSSStyleSheet();
+  // Una barra de tareas que se esconde sola tapa, al salir, 48 px de abajo sea cual sea el zoom.
+  const above = 64 / zoom;
   sheet.replaceSync(`:host{all:initial!important;position:fixed!important;inset:0!important;width:100vw!important;
     height:100vh!important;z-index:2147483647!important;cursor:crosshair!important;color-scheme:light dark}
     p{position:fixed;inset:0;margin:0}
     i{position:fixed;box-sizing:border-box;pointer-events:none;border:2px solid #ff6a3d;background:#ff6a3d40;border-radius:3px}
-    section{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);box-sizing:border-box;width:max-content;
+    section{position:fixed;left:50%;bottom:${above}px;transform:translateX(-50%);box-sizing:border-box;width:max-content;
       max-width:calc(100vw - 24px);padding:14px 16px;border-radius:12px;font:14px/1.4 'Segoe UI',system-ui,sans-serif;
       color:CanvasText;background:Canvas;border:1px solid #8886;box-shadow:0 8px 30px #0006;cursor:default}
     section.arriba{bottom:auto;top:20px} b,label,small{display:block} label{margin-top:8px} small{margin-top:10px;opacity:.75}
@@ -87,7 +89,7 @@
     more.disabled = !locked || !larger(e);
     less.disabled = trail.length < 2;
     explain();
-    if (locked) panel.classList.toggle('arriba', box(e).bottom > innerHeight - 170 && box(e).top > 170);
+    if (locked) panel.classList.toggle('arriba', box(e).bottom > innerHeight - above - 150 && box(e).top > 170);
   };
   const choose = (e, lock) => { if (e) { trail = [e]; locked = lock; show(); if (lock) hide.focus(); } };
   const marks = [];

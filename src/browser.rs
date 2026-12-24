@@ -83,6 +83,8 @@ pub struct App {
     /// Se está arrastrando la separación.
     resizing: bool,
     extensions: Vec<Value>,
+    /// La extensión que puede captar sonido: el motor la fija al arrancar.
+    listener: Option<String>,
     /// La que se está bajando de la tienda.
     downloading: Option<String>,
     /// Versión de FEROX que se usará al volver a abrir.
@@ -230,6 +232,7 @@ impl App {
             side_width: 420.0,
             resizing: false,
             extensions: extensions::prepare(),
+            listener: None,
             downloading: None,
             updated: None,
             popup: None,
@@ -356,9 +359,12 @@ impl App {
         ));
         let folder = HSTRING::from(data_dir().join("Perfil").as_path());
         let options = CoreWebView2EnvironmentOptions::default();
+        self.listener = extensions::listener(&self.extensions).map(str::to_string);
+        // Sin esto el motor no deja captar el sonido: espera un clic en un botón que solo tiene Chrome.
+        let arguments = self.listener.as_ref().map(|id| format!("--allowlisted-extension-id={id}"));
         unsafe {
             options.set_are_browser_extensions_enabled(true);
-            options.set_additional_browser_arguments(extensions::engine_arguments(&self.extensions));
+            options.set_additional_browser_arguments(arguments.unwrap_or_default());
         }
         let options: ICoreWebView2EnvironmentOptions = options.into();
         let started = unsafe {
@@ -916,7 +922,7 @@ impl App {
                 }
             },
             "menu" => self.menu(event_loop),
-            "extensiones" => self.extension_menu(),
+            "extensiones" => self.extension_menu(event_loop),
             "tienda" => self.download_extension(),
             _ => {},
         }
@@ -1028,16 +1034,36 @@ impl App {
         }
     }
 
-    fn extension_menu(&mut self) {
-        let list: Vec<(&str, &str)> = self.extensions.iter()
-            .filter_map(|e| Some((e["nombre"].as_str()?, e["pagina"].as_str()?)))
+    /// Si esta extensión necesita reabrir FEROX para captar sonido, lo ofrece. Cierto si se reabre.
+    fn offer_restart(&mut self, id: &str, event_loop: &ActiveEventLoop) -> bool {
+        if extensions::listener(&self.extensions) != Some(id) || self.listener.as_deref() == Some(id) {
+            return false;
+        }
+        let name = self.extensions.iter().find(|e| e["id"] == id).and_then(|e| e["nombre"].as_str()).unwrap_or(id);
+        let question = format!(
+            "«{name}» no puede captar el sonido hasta que se reabra FEROX.\n\n\
+             Volverán tus pestañas, menos las privadas. ¿Reabrirlo ahora?"
+        );
+        if !system::confirm(self.hwnd(), &question) {
+            return false;
+        }
+        self.shortcut(Shortcut::Restart, event_loop);
+        self.quitting.is_some()
+    }
+
+    fn extension_menu(&mut self, event_loop: &ActiveEventLoop) {
+        let list: Vec<(&str, &str, &str)> = self.extensions.iter()
+            .filter_map(|e| Some((e["nombre"].as_str()?, e["pagina"].as_str()?, e["id"].as_str()?)))
             .collect();
-        let mut labels: Vec<&str> = list.iter().map(|(name, _)| *name).collect();
+        let mut labels: Vec<&str> = list.iter().map(|(name, ..)| *name).collect();
         labels.extend(["", "Administrar extensiones…"]);
         let Some(picked) = system::menu(self.hwnd(), &labels, true) else { return };
-        let Some(url) = list.get(picked).map(|(_, url)| url.to_string()) else {
+        let Some((url, id)) = list.get(picked).map(|(_, url, id)| (url.to_string(), id.to_string())) else {
             return self.show_page(pages::EXTENSIONS);
         };
+        if self.offer_restart(&id, event_loop) {
+            return;
+        }
         self.popup_url = url;
         self.close_popup();
         self.create_controller(false, Msg::PopupReady);
@@ -1420,9 +1446,13 @@ impl App {
                 if let Some(error) = error {
                     system::message(self.hwnd(), &format!("La extensión ha dado un error.\n{error}"));
                 }
-                self.extensions = extensions::installed();
+                let before = std::mem::replace(&mut self.extensions, extensions::installed());
                 for view in self.tabs.iter().filter(|t| t.url == pages::EXTENSIONS).filter_map(|t| t.view.as_ref()) {
                     view.navigate(pages::EXTENSIONS);
+                }
+                let listener = extensions::listener(&self.extensions).map(str::to_string);
+                if let Some(id) = listener.filter(|id| extensions::listener(&before) != Some(id)) {
+                    self.offer_restart(&id, event_loop);
                 }
             },
             Msg::PopupReady(ready) => {

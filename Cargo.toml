@@ -1,7 +1,7 @@
 [package]
 name = "ferox"
 description = "Browse free. Stay protected."
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 license = "MPL-2.0"
 
