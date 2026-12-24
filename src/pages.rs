@@ -80,6 +80,7 @@ mod tests {
         let store = Store {
             history: Vec::new(),
             bookmarks: vec![("https://a.test/".into(), "</script><script>alert(1)</script>".into())],
+            hidden: Default::default(),
         };
         assert!(!render(BOOKMARKS, &store, 0, &settings::clean(&Value::Null)).contains("<script>alert"));
     }

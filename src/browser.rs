@@ -943,11 +943,19 @@ impl App {
             ("Ver esta pestaña al lado\tAlt+L", Some(Shortcut::Side)),
             ("Buscar en la página\tCtrl+F", Some(Shortcut::Find)),
             ("Imprimir…\tCtrl+P", Some(Shortcut::Print)),
+            ("Ocultar algo de esta página…", Some(Shortcut::Hide)),
+            ("Volver a mostrar lo último oculto", Some(Shortcut::Unhide)),
             ("Pantalla completa\tF11", Some(Shortcut::Fullscreen)),
             ("", None),
             ("Extensiones…", Some(Shortcut::Extensions)),
             ("Borrar cookies, caché y contraseñas guardadas…\tCtrl+Mayús+Supr", Some(Shortcut::ClearData)),
         ];
+        let hidden = self.active_tab().map_or(0, |t| self.shared.store.borrow().hidden_in(&t.url).len());
+        orders.retain(|(_, order)| match order {
+            Some(Shortcut::Hide) => host.is_some(),
+            Some(Shortcut::Unhide) => hidden > 0,
+            _ => true,
+        });
         if let Some(restart) = &restart {
             orders.splice(0..0, [(restart.as_str(), Some(Shortcut::Restart)), ("", None)]);
         }
@@ -1238,6 +1246,8 @@ impl App {
                     view.float_video(&self.shared);
                 }
             },
+            Shortcut::Hide => self.shared.send(Msg::Hide(self.active, "null".into())),
+            Shortcut::Unhide => self.shared.send(Msg::Unhide(self.active, false)),
             Shortcut::Private => self.open_private_tab(),
             Shortcut::ClearData => self.clear_data(),
             Shortcut::Move(right) => {
@@ -1473,8 +1483,18 @@ impl App {
                 }
             },
             Msg::Address(id) => {
+                let shared = self.shared.clone();
                 if let Some(tab) = self.tab(id) {
-                    tab.url = tab.state.url.borrow().clone();
+                    let before = std::mem::replace(&mut tab.url, tab.state.url.borrow().clone());
+                    // Webs que cambian de página sin cargar otra: lo oculto puede ser distinto.
+                    let store = shared.store.borrow();
+                    let own = store.hidden_in(&tab.url);
+                    if !tab.loading
+                        && own != store.hidden_in(&before)
+                        && let Some(view) = &tab.view
+                    {
+                        view.hide_own(&own);
+                    }
                     self.ad_checks.push((Instant::now() + Duration::from_secs(1), id));
                 }
             },
@@ -1551,6 +1571,37 @@ impl App {
                 let private = self.tab(from).is_some_and(|t| t.private);
                 self.focus_address = false;
                 self.open_from(Some(from), search_url(&self.engine(), &words).as_str(), false, private, None);
+            },
+            Msg::Hide(id, point) => {
+                let shared = self.shared.clone();
+                if let Some(tab) = self.tab(id)
+                    && site(&tab.url).is_some()
+                    && let Some(view) = &tab.view
+                {
+                    view.choose_hidden(id, &shared, &point, tab.private);
+                }
+            },
+            Msg::Hidden(id, chosen) => {
+                let shared = self.shared.clone();
+                if let Some(tab) = self.tab(id)
+                    && let Some(selector) = chosen["selector"].as_str()
+                {
+                    let Some(view) = &tab.view else { return };
+                    if tab.private {
+                        return view.hide_once(selector); // sin dejar rastro en el disco
+                    }
+                    shared.store.borrow_mut().hide(&tab.url, selector, chosen["here"] == true);
+                    view.hide_own(&shared.store.borrow().hidden_in(&tab.url));
+                }
+            },
+            Msg::Unhide(id, all) => {
+                let shared = self.shared.clone();
+                if let Some(tab) = self.tab(id) {
+                    shared.store.borrow_mut().unhide(&tab.url, all);
+                    if let Some(view) = &tab.view {
+                        view.hide_own(&shared.store.borrow().hidden_in(&tab.url));
+                    }
+                }
             },
             Msg::Fullscreen(id, on) => {
                 if id == self.active && on != self.page_fullscreen {

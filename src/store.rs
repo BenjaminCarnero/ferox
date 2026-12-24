@@ -23,6 +23,8 @@ pub struct Store {
     pub history: Vec<Visit>,
     /// Dirección y título, en el orden en que se añadieron.
     pub bookmarks: Vec<(String, String)>,
+    /// Por servidor, lo que el usuario ocultó: selector y, si solo vale en una página, cuál.
+    pub hidden: HashMap<String, Vec<(String, String)>>,
 }
 
 fn history_path() -> PathBuf {
@@ -31,6 +33,10 @@ fn history_path() -> PathBuf {
 
 fn bookmarks_path() -> PathBuf {
     data_dir().join("marcadores.json")
+}
+
+fn hidden_path() -> PathBuf {
+    data_dir().join("ocultos.json")
 }
 
 fn session_path() -> PathBuf {
@@ -76,7 +82,11 @@ impl Store {
             .ok()
             .and_then(|t| serde_json::from_str::<Vec<(String, String)>>(&t).ok())
             .unwrap_or_default();
-        Self { history, bookmarks }
+        let hidden = fs::read_to_string(hidden_path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        Self { history, bookmarks, hidden }
     }
 
     pub fn visit(&mut self, url: &str, title: &str) {
@@ -113,6 +123,41 @@ impl Store {
             self.bookmarks.push((url.to_string(), title.to_string()));
         }
         self.save_bookmarks();
+    }
+
+    /// Lo oculto que vale en esta dirección, en el orden en que se ocultó.
+    pub fn hidden_in(&self, url: &str) -> Vec<&str> {
+        let Some((host, path)) = place(url) else { return Vec::new() };
+        let all = self.hidden.get(&host).into_iter().flatten();
+        all.filter(|(_, only)| applies(only, &path)).map(|(selector, _)| selector.as_str()).collect()
+    }
+
+    /// Con `here`, solo en esta página y no en todo el sitio.
+    pub fn hide(&mut self, url: &str, selector: &str, here: bool) {
+        let Some((host, path)) = place(url) else { return };
+        let entry = (selector.to_string(), if here { path } else { String::new() });
+        let list = self.hidden.entry(host).or_default();
+        if !list.contains(&entry) {
+            list.push(entry);
+        }
+        self.save_hidden();
+    }
+
+    /// Vuelve a mostrar lo último que se ocultó en esta página, o todo.
+    pub fn unhide(&mut self, url: &str, all: bool) {
+        let Some((host, path)) = place(url) else { return };
+        let Some(list) = self.hidden.get_mut(&host) else { return };
+        if all {
+            list.retain(|(_, only)| !applies(only, &path));
+        } else if let Some(last) = list.iter().rposition(|(_, only)| applies(only, &path)) {
+            list.remove(last);
+        }
+        self.hidden.retain(|_, list| !list.is_empty());
+        self.save_hidden();
+    }
+
+    fn save_hidden(&self) {
+        save(hidden_path(), &json!(self.hidden).to_string());
     }
 
     fn save_bookmarks(&self) {
@@ -205,6 +250,16 @@ impl Store {
     }
 }
 
+/// Servidor y página (la ruta y lo que sigue a `?`) de una web.
+fn place(url: &str) -> Option<(String, String)> {
+    let url = url::Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    Some((url.host_str()?.to_string(), url[url::Position::BeforePath..url::Position::AfterQuery].to_string()))
+}
+
+fn applies(only: &str, path: &str) -> bool {
+    only.is_empty() || only == path
+}
+
 /// Dirección sin protocolo ni `www.`, y cuánto ocupa su servidor dentro de ella.
 fn short(url: &str) -> Option<(&str, usize)> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
@@ -233,6 +288,7 @@ mod tests {
         let store = Store {
             history: vec![visit("https://a.test/gatos", "Fotos"), visit("https://b.test/", "Perros"), visit("https://a.test/gatos", "Fotos")],
             bookmarks: vec![("https://c.test/".into(), "Gatos y fotos".into())],
+            hidden: HashMap::new(),
         };
         let urls = |t: &str| store.suggest(t).into_iter().map(|s| s.0).collect::<Vec<_>>();
         assert_eq!(urls("fotos GATOS"), ["https://c.test/", "https://a.test/gatos"]);
@@ -246,6 +302,7 @@ mod tests {
             history: ["https://www.youtube.com/", "https://www.youtube.com/watch?v=Ab", "https://yo.test/", "http://ñu.test/x"]
                 .map(visit).into(),
             bookmarks: vec![("http://gatos.test/fotos".into(), String::new())],
+            hidden: HashMap::from([("a.test".into(), vec![(".x".into(), String::new()), ("p".into(), "/uno".into())])]),
         };
         let found = |t: &str| store.complete(t);
         let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
@@ -254,6 +311,11 @@ mod tests {
         assert_eq!(found("gatos.test/f"), pair("gatos.test/fotos", "http://gatos.test/fotos"));
         assert_eq!(store.top(2, "https://gatos.test/?q=%s"), [("https://www.youtube.com", "youtube.com"), ("https://yo.test", "yo.test")]);
         assert_eq!(store.top(9, "https://www.youtube.com/?q=%s")[0].1, "yo.test");
+        let hidden = |u: &str| store.hidden_in(u);
+        assert_eq!(hidden("https://a.test/uno#z"), [".x", "p"]);
+        assert_eq!(hidden("https://a.test/uno?z=1"), [".x"]);
+        assert_eq!(hidden("https://a.test/dos"), [".x"], "lo de una página no vale en otra");
+        assert!(hidden("https://b.test/uno").is_empty());
         assert_eq!(found("yo."), None, "una sola visita no basta");
         assert_eq!((found(""), found("you tube"), found("n")), (None, None, None));
     }

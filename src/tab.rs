@@ -56,6 +56,12 @@ pub enum Msg {
     /// Se pidió el vídeo flotante y no hay ninguno.
     NoVideo,
     Search(TabId, String),
+    /// Elegir algo que ocultar, empezando por un punto de la página (`[x,y]`) o por ninguno (`null`).
+    Hide(TabId, String),
+    /// Elegido: `selector` y `here`, si solo vale en esa dirección.
+    Hidden(TabId, Value),
+    /// Volver a mostrar lo último oculto en la página, o todo.
+    Unhide(TabId, bool),
     /// Para la página de memoria: cada proceso con las páginas (marcos principales) que aloja.
     Memory(TabId, Vec<(u32, HashSet<u32>)>),
     HideAds(TabId),
@@ -136,6 +142,9 @@ pub enum Shortcut {
     Float,
     /// Deja la pestaña a la vista, al lado de las demás.
     Side,
+    /// Elegir una parte de la página para no verla más.
+    Hide,
+    Unhide,
     /// Mueve la pestaña un puesto: izquierda (falso) o derecha.
     Move(bool),
     // Dentro de una página, de estos tres se encarga el motor.
@@ -278,6 +287,20 @@ const COLLECT: &str = "(() => { const c = new Set(), i = new Set();
     for (const n of e.classList) c.add(n);
   }
   return [[...c], [...i]]; })()";
+
+const HIDE: &str = include_str!("../assets/ocultar.js");
+
+/// Oculta estos selectores y vuelve a mostrar los que ya no estén. La hoja se reconoce por su
+/// primera regla, que no afecta a nada.
+fn hide_own(selectors: &[&str]) -> String {
+    let css: String = selectors.iter().map(|s| format!("{s}{{display:none!important}}\n")).collect();
+    format!(
+        "(() => {{ let s = document.adoptedStyleSheets.find(s => s.cssRules[0]?.selectorText === 'ferox-oculto'); \
+         if (!s) document.adoptedStyleSheets = [...document.adoptedStyleSheets, s = new CSSStyleSheet()]; \
+         s.replaceSync('ferox-oculto{{}}' + {}); }})();",
+        Value::from(css)
+    )
+}
 
 fn add_css(css: &str) -> String {
     format!(
@@ -434,12 +457,16 @@ pub fn open_in_tabs(shared: &Rc<Shared>, web: &ICoreWebView2) -> Result<()> {
 /// Prepara estilos y scriptlets del documento que empieza. Se registran antes de que llegue la
 /// respuesta de la red, así que van por delante de los scripts de la página.
 fn inject(shared: &Shared, page: &Rc<PageState>, web: &ICoreWebView2, url: &str, main: bool) {
-    let Some(shields) = shared.shields_for(&page.url.borrow()) else { return };
-    let rules = shields.page_rules(url);
+    let rules = shared.shields_for(&page.url.borrow()).map(|s| s.page_rules(url)).unwrap_or_default();
+    let store = shared.store.borrow();
+    let own = if main { store.hidden_in(url) } else { Vec::new() };
     let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string));
     // La hoja de estilos, aunque esté vacía, marca que los escudos ya están puestos.
-    let body = format!("{}\n{{ {} }}", rules.script, add_css(&rules.css));
-    let empty = rules.script.is_empty() && rules.css.is_empty();
+    let mut body = format!("{}\n{{ {} }}", rules.script, add_css(&rules.css));
+    if !own.is_empty() {
+        body += &hide_own(&own);
+    }
+    let empty = rules.script.is_empty() && rules.css.is_empty() && own.is_empty();
     if main {
         page.rules.replace(PageRules { css: String::new(), script: String::new(), ..rules });
     }
@@ -452,6 +479,9 @@ fn inject(shared: &Shared, page: &Rc<PageState>, web: &ICoreWebView2, url: &str,
         let late = only_if(&format!("{here} && !document.adoptedStyleSheets.length"), &body);
         execute(web, &late);
         page.late.replace(late); // por si se ejecutó antes de que llegara el documento
+    } else if !own.is_empty() {
+        // Al recargar, una web muy rápida puede llegar antes que el script registrado.
+        page.late.replace(only_if(&here, &hide_own(&own)));
     }
     let (page, registered, turn) = (page.clone(), web.clone(), page.turn.get());
     let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
@@ -515,10 +545,12 @@ pub fn processes(
     unsafe { environment.cast::<ICoreWebView2Environment13>()?.GetProcessExtendedInfos(&done) }
 }
 
-/// Añade al menú de la página lo que se espera de un navegador.
+/// Añade al menú de la página lo que se espera de un navegador. `hideable`: es una web, y tiene
+/// ya tantas cosas ocultas.
 fn extend_menu(
     id: TabId,
     shared: &Rc<Shared>,
+    hideable: Option<usize>,
     environment: &ICoreWebView2Environment,
     args: &ICoreWebView2ContextMenuRequestedEventArgs,
 ) -> Result<()> {
@@ -562,6 +594,19 @@ fn extend_menu(
                 short.push('…');
             }
             add(&format!("Buscar «{short}»"), Msg::Search, selection)?;
+        }
+        if let Some(hidden) = hideable {
+            let (mut point, mut count) = (Default::default(), 0);
+            args.Location(&mut point)?;
+            items.Count(&mut count)?;
+            at.set(count);
+            add("Ocultar esto…", Msg::Hide, &json!([point.x, point.y]).to_string())?;
+            if hidden > 0 {
+                add("Volver a mostrar lo último oculto", |id, _| Msg::Unhide(id, false), "")?;
+            }
+            if hidden > 1 {
+                add(&format!("Volver a mostrar todo lo oculto ({hidden})"), |id, _| Msg::Unhide(id, true), "")?;
+            }
         }
         Ok(())
     }
@@ -702,6 +747,29 @@ impl View {
                 shared.send(Msg::NoVideo);
             }
         });
+    }
+
+    /// Deja elegir en la página qué ocultar, empezando por lo que haya en `point`.
+    pub fn choose_hidden(&self, id: TabId, shared: &Rc<Shared>, point: &str, private: bool) {
+        let shared = shared.clone();
+        let mut zoom = 1.0; // el menú da el punto sin contar el zoom de la página
+        let _ = unsafe { self.controller.ZoomFactor(&mut zoom) };
+        let script = format!("({HIDE})({point}, {zoom}, {private})");
+        let order = json!({"expression": script, "awaitPromise": true, "returnByValue": true});
+        devtools(&self.web, "Runtime.evaluate", &order, move |answer| {
+            let chosen = &answer["result"]["value"];
+            if chosen["selector"].is_string() {
+                shared.send(Msg::Hidden(id, chosen.clone()));
+            }
+        });
+    }
+
+    pub fn hide_once(&self, selector: &str) {
+        self.run(&format!("{{ {} }}", add_css(&format!("{selector}{{display:none!important}}"))));
+    }
+
+    pub fn hide_own(&self, selectors: &[&str]) {
+        self.run(&hide_own(selectors));
     }
 
     pub fn find(&self) -> Result<()> {
@@ -1070,10 +1138,13 @@ impl View {
                 token,
             )?;
 
-            let (s, environment) = (shared.clone(), self.environment.clone());
+            let (s, p, environment) = (shared.clone(), page.clone(), self.environment.clone());
             web.cast::<ICoreWebView2_11>()?.add_ContextMenuRequested(
                 &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
-                    args.map_or(Ok(()), |args| extend_menu(id, &s, &environment, &args))
+                    let url = p.url.borrow();
+                    let web = url.starts_with("http") && !url.starts_with(pages::ORIGIN);
+                    let hideable = web.then(|| s.store.borrow().hidden_in(&url).len());
+                    args.map_or(Ok(()), |args| extend_menu(id, &s, hideable, &environment, &args))
                 })),
                 token,
             )?;
