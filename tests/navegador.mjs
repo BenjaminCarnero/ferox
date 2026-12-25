@@ -85,13 +85,16 @@ class Ferox {
   escribe(nombre, texto) { fs.mkdirSync(path.dirname(this.fichero(nombre)), {recursive: true}); fs.writeFileSync(this.fichero(nombre), texto) }
   async abre(programa = exe) {
     this.puerto = await puertoLibre();
-    const env = {...process.env, FEROX_DATA: this.datos, FEROX_PRUEBA: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${this.puerto}`};
+    const depura = `--remote-debugging-port=${this.puerto}`;
+    const env = {...process.env, FEROX_DATA: this.datos, FEROX_PRUEBA: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: depura};
+    // En GitHub todo corre como administrador, y entonces WebView2 no mira la variable: solo HKLM.
+    if (process.env.GITHUB_ACTIONS) spawnSync('reg', ['add', 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments', '/v', '*', '/d', depura, '/f'], {stdio: ['ignore', 'ignore', 'inherit']});
     const guion = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(aqui, 'oculto.ps1'), path.resolve(programa), '50'];
     const p = spawn('powershell', guion, {env, stdio: ['ignore', 'pipe', 'inherit']});
     this.fin = new Promise(r => p.on('exit', r));
     this.pid = await new Promise(r => p.stdout.once('data', d => r(+d)));
     this.barra = await hasta(async () => (await this.destinos()).find(t => t.title === 'Barra de FEROX'), 20000);
-    if (!this.barra) throw Error('FEROX no ha abierto su barra');
+    if (!this.barra) throw Error('FEROX no ha abierto su barra: ' + JSON.stringify([await this.destinos(), this.lee('errores.log'), this.lee('avisos.txt'), fs.readdirSync(this.datos)]));
     await espera(1500);
   }
   async destinos() { try { return await (await fetch(`http://127.0.0.1:${this.puerto}/json`)).json() } catch { return [] } }
