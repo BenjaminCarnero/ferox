@@ -25,6 +25,8 @@ Con Rust 1.100 o posterior y las herramientas de C++ de Visual Studio: `cargo bu
 
 Para publicar una versión se sube `version` en `Cargo.toml`, se suben los cambios y se ejecuta `publicar.ps1 -Publicar`. Hace falta la clave privada, que no está en este repositorio.
 
+Con el navegador de verdad, sin que se vea ninguna ventana (hace falta Node 24): `cargo build --features pruebas` y `node tests/navegador.mjs target/debug/ferox.exe`. Lo que protege FEROX y cómo está en [SEGURIDAD.md](SEGURIDAD.md).
+
 ## Licencia
 
 El código de FEROX es [MPL-2.0](LICENSE). `assets/recursos-ublock.json` viene de [uBlock Origin](https://github.com/gorhill/uBlock) y es [GPL-3.0](LICENSE-GPL). Como va dentro del programa, `ferox.exe` se distribuye bajo la GPL-3.0.

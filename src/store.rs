@@ -92,7 +92,7 @@ impl Store {
     }
 
     pub fn visit(&mut self, url: &str, title: &str) {
-        if !url.starts_with("http") || url.starts_with(crate::pages::ORIGIN) {
+        if !url.starts_with("http") {
             return;
         }
         if self.history.last().is_some_and(|v| v.url == url && v.title == title) {

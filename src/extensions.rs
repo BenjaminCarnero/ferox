@@ -16,7 +16,6 @@ use webview2_com::*;
 use url::Url;
 use windows::core::{HSTRING, Interface, Result};
 
-use crate::pages;
 use crate::shields::{curl, data_dir, quiet};
 use crate::system::sha256;
 use crate::tab::{Msg, Shared, text};
@@ -236,17 +235,10 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Adapta el manifiesto a FEROX. Sin `background`, que mantiene vivo el motor al cerrar la ventana.
-/// Las páginas propias (historial, marcadores) no son para las extensiones, igual que en Chrome.
-/// shortcut: solo cubre los guiones declarados; una con permiso para todo aún podría inyectar otros.
 fn adapt(manifest: &mut Value) {
+    // `get_mut`: indexar crearía un campo nulo, y el motor rechaza la extensión.
     if let Some(asked) = manifest.get_mut("permissions").and_then(Value::as_array_mut) {
         asked.retain(|p| p != "background");
-    }
-    // `get_mut`: indexar crearía un campo nulo, y el motor rechaza la extensión.
-    for script in manifest.get_mut("content_scripts").and_then(Value::as_array_mut).into_iter().flatten() {
-        let mut excluded: Vec<Value> = script["exclude_matches"].as_array().cloned().unwrap_or_default();
-        excluded.push(format!("{}*", pages::ORIGIN).into());
-        script["exclude_matches"] = excluded.into();
     }
 }
 
@@ -335,14 +327,16 @@ pub fn refuse(id: &str) {
     let _ = fs::remove_dir_all(staged(id));
 }
 
-/// Lo que se pregunta antes de poner una recién bajada.
+/// Lo que se pregunta antes de poner una extensión, o una versión nueva de ella.
 pub fn question(id: &str) -> Option<String> {
-    let found = describe(id, &staged(id))?;
+    let (_, _, from) = sources().into_iter().find(|(known, ..)| known == id)?;
+    let found = describe(id, &from)?;
+    let what = if folder().join(id).exists() { "Actualizar" } else { "Añadir" };
     let powers: Vec<String> = strings(&found["permisos"]).map(|p| format!("• {p}")).collect();
     let powers = if powers.is_empty() { "No pide permisos especiales.".into() } else { format!("Podrá:\n{}", powers.join("\n")) };
     let warning = found["aviso"].as_str().map_or(String::new(), |w| format!("CUIDADO: {w}\n\n"));
     let later = if found["captura"] == true { "\n\nNo podrá captar el sonido: solo puede hacerlo el control de volumen que FEROX ya lleva." } else { "" };
-    Some(format!("¿Añadir «{}» a FEROX?\n\n{warning}{powers}{later}", found["nombre"].as_str()?))
+    Some(format!("¿{what} «{}» en FEROX?\n\n{warning}{powers}{later}", found["nombre"].as_str()?))
 }
 
 /// Campos de un mensaje protobuf cuyos valores son todos bloques de bytes, como la cabecera CRX.
@@ -538,7 +532,7 @@ mod tests {
         adapt(&mut plain);
         assert_eq!(plain, json!({"name": "a"}));
         assert_eq!(copied["permissions"], json!(["cookies"]));
-        assert_eq!(copied["content_scripts"][0]["exclude_matches"], json!(["https://ferox.internal/*"]));
+        assert_eq!(copied["content_scripts"], json!([{"matches": ["*://*.twitch.tv/*"], "js": ["a.js"]}]));
     }
 
     #[test]

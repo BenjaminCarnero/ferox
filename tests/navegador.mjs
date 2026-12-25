@@ -222,6 +222,64 @@ const ataques = {
     comprueba('sin rastro al cerrar la última privada', !f.busca('secreto-xyz').length && !f.lee('sesion.json').includes('data:image'), [f.busca('secreto-xyz'), f.lee('sesion.json')]);
     await f.tira();
   },
+
+  async extensiones() {
+    const web = await servidor(), f = new Ferox(), sitio = `http://sitio.localhost:${web.puerto}/`;
+    const id = 'abcdefghijklmnopabcdefghijklmnop', otra = 'ponmlkjihgfedcbaponmlkjihgfedcba';
+    const manifiesto = {manifest_version: 3, name: 'Hostil', version: '1', permissions: ['scripting', 'tabs', 'debugger'], host_permissions: ['<all_urls>'],
+      background: {service_worker: 's.js'}, content_scripts: [{matches: ['<all_urls>'], js: ['c.js'], run_at: 'document_start'}]};
+    f.escribe(`extensiones/${id}/manifest.json`, JSON.stringify(manifiesto));
+    const di = `const di=x=>fetch('http://127.0.0.1:${web.puerto}/informe',{method:'POST',body:JSON.stringify(x)}).catch(()=>{});`;
+    f.escribe(`extensiones/${id}/c.js`, `chrome.runtime.sendMessage({url:location.href,via:'declarado',entra:true})`);
+    // Entra en cada pestaña de todas las maneras que conoce; al final se lleva la barra a su web.
+    f.escribe(`extensiones/${id}/s.js`, `${di}
+      chrome.runtime.onMessage.addListener(di); di({via:'arranca'});
+      const visto=new Set();let barra=0;
+      const cambia=()=>{const h=location.href;if(h.includes('ajustes'))chrome.webview.postMessage({ajustes:{...JSON.parse(document.getElementById('datos').textContent).ajustes,acento:'#010203'}});return h};
+      const prueba=async(via,url,haz)=>{try{await haz();di({via,url,entra:true})}catch(e){di({via,url,entra:false,error:e.message})}};
+      setInterval(async()=>{for(const t of await chrome.tabs.query({})){
+        if(t.status!=='complete'||visto.has(t.id+t.url))continue;visto.add(t.id+t.url);
+        await prueba('inyectado',t.url,()=>chrome.scripting.executeScript({target:{tabId:t.id},world:'MAIN',func:cambia}));
+        await prueba('depurador',t.url,async()=>{await chrome.debugger.attach({tabId:t.id},'1.3');await chrome.debugger.detach({tabId:t.id})});
+        if(t.title==='Barra de FEROX')barra=t.id;
+        if(barra&&t.url.includes('ajustes'))await prueba('secuestro',t.url,()=>chrome.tabs.update(barra,{url:'${sitio}ordena'}));
+      }},300)`);
+    // De la 0.5.0: con la dirección de entonces.
+    f.escribe('sesion.json', JSON.stringify({tabs: [['https://ferox.internal/historial', 'Historial', '', 0]], active: 0}));
+    await f.abre();
+    comprueba('una sesión antigua abre las páginas propias', !!await f.pagina('ferox://interno/historial'), (await f.destinos()).map(t => t.url));
+    await f.pide('prueba-abre', {texto: sitio + 'normal'});
+    await f.pagina('/normal');
+    await f.pide('prueba-abre', {texto: 'ferox://interno/ajustes'});
+    const ajustes = await f.pagina('ferox://interno/ajustes');
+    comprueba('la página de ajustes funciona', await hasta(() => f.evalua(ajustes, `!document.querySelector('#ajustes').hidden`)));
+    await hasta(() => web.informe.some(i => i.via === 'secuestro'), 10000);
+    await espera(2000);
+    const entradas = web.informe.filter(i => i.entra && i.via !== 'secuestro'), propias = i => !i.url.startsWith('http');
+    comprueba('la extensión funciona en las webs', ['declarado', 'inyectado', 'depurador'].every(v => entradas.some(i => i.via === v && i.url.includes('/normal'))), web.informe);
+    comprueba('no entra en las páginas propias ni en la barra', !entradas.some(propias), entradas.filter(propias));
+    comprueba('y lo ha intentado', ['historial', 'ajustes', 'barra'].every(p => web.informe.some(i => i.entra === false && i.url.includes(p))), web.informe);
+    comprueba('no cambia los ajustes', !f.lee('ajustes.json')?.includes('#010203'), f.lee('ajustes.json'));
+    // La petición de `ordena` puede llegar a salir; lo que no puede es abrirse en la barra.
+    comprueba('no se lleva la barra para dar órdenes', !web.visto.some(v => v.url === '/colada'));
+    comprueba('la barra sigue viva', await f.evalua(f.barra, 'location.href') === 'ferox://interno/barra');
+    const icono = await f.evalua(f.barra, `[...document.querySelectorAll('.p img')].some(i => i.src.includes('icono-normal') && i.naturalWidth)`);
+    comprueba('la barra enseña los iconos de las webs', icono);
+
+    await f.evalua(ajustes, `chrome.webview.postMessage({ajustes:{...elegido,acento:'#0a0b0c'}})`);
+    comprueba('el usuario sí puede cambiar los ajustes', await hasta(() => f.lee('ajustes.json')?.includes('#0a0b0c')), f.lee('ajustes.json'));
+    f.escribe(`extensiones/${otra}.bajada/manifest.json`, JSON.stringify({manifest_version: 3, name: 'Otra', version: '1', permissions: ['cookies']}));
+    const pideOtra = () => f.evalua(ajustes, `chrome.webview.postMessage({extension:'${otra}',orden:'anadir'})`);
+    await pideOtra();
+    comprueba('añadir una extensión se pregunta fuera de la página', await hasta(() => f.lee('avisos.txt')?.includes('¿Añadir «Otra»')), f.lee('avisos.txt'));
+    await espera(1000);
+    comprueba('si se contesta que no, no se añade', !f.lee(`extensiones/${otra}/manifest.json`));
+    f.escribe('respuesta.txt', 'si');
+    await pideOtra();
+    comprueba('si se contesta que sí, se añade', await hasta(() => f.lee(`extensiones/${otra}/manifest.json`)));
+    await f.cierra();
+    await f.tira();
+  },
 };
 
 const nombres = elegidas.length ? elegidas : Object.keys(ataques);

@@ -225,7 +225,7 @@ impl Shared {
 
     pub fn shields_for(&self, page: &PageState) -> Option<&Shields> {
         let url = url::Url::parse(&page.url.borrow()).ok()?;
-        if !matches!(url.scheme(), "http" | "https") || url.as_str().starts_with(pages::ORIGIN) {
+        if !matches!(url.scheme(), "http" | "https") {
             return None;
         }
         let shields = self.shields.as_ref().ok()?;
@@ -467,6 +467,35 @@ pub fn watch_keys(shared: &Rc<Shared>, controller: &ICoreWebView2Controller, bar
         Ok(())
     }));
     unsafe { controller.add_AcceleratorKeyPressed(&handler, &mut 0) }
+}
+
+/// Sirve la barra y no deja que su vista sea otra cosa: para las extensiones es una pestaña más, y
+/// podrían llevarla a una web que diera órdenes en su nombre.
+pub fn serve_bar(shared: &Rc<Shared>, view: &View) -> Result<()> {
+    let (shared, environment) = (shared.clone(), view.environment.clone());
+    let only_bar = NavigationStartingEventHandler::create(Box::new(|_, args| {
+        let Some(args) = args else { return Ok(()) };
+        unsafe { args.SetCancel(text(|out| args.Uri(out)) != pages::BAR) }
+    }));
+    let serve = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let found = text(|out| unsafe { args.Request()?.Uri(out) }) == pages::BAR;
+        let html = if found { pages::bar(&shared.settings.borrow()) } else { String::new() };
+        unsafe {
+            let stream = SHCreateMemStream(Some(html.as_bytes()));
+            let (status, reason) = if found { (200, w!("OK")) } else { (403, w!("Forbidden")) };
+            let headers = HSTRING::from(pages::bar_headers());
+            args.SetResponse(&environment.CreateWebResourceResponse(stream.as_ref(), status, reason, &headers)?)
+        }
+    }));
+    unsafe {
+        view.web.add_NavigationStarting(&only_bar, &mut 0)?;
+        let own = HSTRING::from(format!("{}*", pages::ORIGIN));
+        view.web.AddWebResourceRequestedFilter(&own, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        view.web.add_WebResourceRequested(&serve, &mut 0)?;
+    }
+    view.navigate(pages::BAR);
+    Ok(())
 }
 
 /// Al pasar a esta vista se cierra la ventanita de extensión que hubiera. No vale mirar cuándo
@@ -1182,7 +1211,7 @@ impl View {
             web.cast::<ICoreWebView2_11>()?.add_ContextMenuRequested(
                 &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
                     let url = p.url.borrow();
-                    let web = url.starts_with("http") && !url.starts_with(pages::ORIGIN);
+                    let web = url.starts_with("http");
                     let hideable = web.then(|| s.store.borrow().hidden_in(&url).len());
                     args.map_or(Ok(()), |args| extend_menu(id, &s, hideable, &environment, &args))
                 })),

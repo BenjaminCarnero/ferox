@@ -24,7 +24,7 @@ use crate::{disk, extensions, pages, settings, volume};
 use crate::shields::{Shields, data_dir};
 use crate::store::{Store, load_session, save_session};
 use crate::system;
-use crate::tab::{Msg, NewWindow, PageState, Place, Shared, Shortcut, TabId, View, Wake, dismiss_popup, flag, open_in_tabs, processes, set_canvas, text,
+use crate::tab::{Msg, NewWindow, PageState, Place, Shared, Shortcut, TabId, View, Wake, dismiss_popup, flag, open_in_tabs, processes, serve_bar, set_canvas, text,
     watch_keys,
 };
 
@@ -227,7 +227,7 @@ pub fn external_address(argument: &str) -> Option<String> {
 /// La web de una dirección, sin contar las páginas propias.
 fn site(url: &str) -> Option<String> {
     let url = Url::parse(url).ok()?;
-    let web = matches!(url.scheme(), "http" | "https") && !url.as_str().starts_with(pages::ORIGIN);
+    let web = matches!(url.scheme(), "http" | "https");
     url.host_str().filter(|_| web).map(str::to_string)
 }
 
@@ -400,6 +400,10 @@ impl App {
         unsafe {
             options.set_are_browser_extensions_enabled(true);
             options.set_additional_browser_arguments(arguments);
+            // Sin orígenes permitidos: ninguna web puede pedir ni incrustar las páginas propias.
+            let own = CoreWebView2CustomSchemeRegistration::new(pages::SCHEME.into());
+            own.set_has_authority_component(true);
+            options.set_scheme_registrations(vec![Some(own.into())]);
         }
         let options: ICoreWebView2EnvironmentOptions = options.into();
         let started = unsafe {
@@ -742,11 +746,12 @@ impl App {
         let active = self.session["active"].as_u64().unwrap_or(0) as usize;
         for (i, saved) in self.session["tabs"].as_array().cloned().unwrap_or_default().iter().enumerate() {
             // Las pestañas nuevas sin usar no se recuperan, salvo la que se estaba viendo.
-            let Some(url) = saved[0].as_str().filter(|u| *u != pages::ORIGIN || i == active) else { continue };
+            let url = saved[0].as_str().map(pages::current).filter(|u| *u != pages::ORIGIN || i == active);
+            let Some(url) = url else { continue };
             self.last_id += 1;
             self.tabs.push(Tab {
                 id: self.last_id,
-                url: url.to_string(),
+                url,
                 title: saved[1].as_str().unwrap_or_default().to_string(),
                 icon: saved[2].as_str().unwrap_or_default().to_string(),
                 loading: false,
@@ -1491,7 +1496,7 @@ impl App {
         let Some(environment) = self.environment.clone() else { return Ok(()) };
         let view = View::new(environment, controller)?;
         watch_keys(&self.shared, &view.controller, true)?;
-        let (shared, again) = (self.shared.clone(), self.shared.clone());
+        let shared = self.shared.clone();
         unsafe {
             let settings = view.web.Settings()?.cast::<ICoreWebView2Settings3>()?;
             settings.SetIsZoomControlEnabled(false)?;
@@ -1505,7 +1510,7 @@ impl App {
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED;
                     args.ProcessFailedKind(&mut kind)?;
                     if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-                        web.NavigateToString(&HSTRING::from(pages::bar(&again.settings.borrow())))?;
+                        web.Navigate(&HSTRING::from(pages::BAR))?;
                     }
                     Ok(())
                 })),
@@ -1513,7 +1518,7 @@ impl App {
             )?;
             view.web.add_WebMessageReceived(
                 &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-                    if let Some(args) = args {
+                    if let Some(args) = args.filter(|a| text(|out| a.Source(out)) == pages::BAR) {
                         let message = text(|out| args.WebMessageAsJson(out));
                         shared.send(Msg::Bar(serde_json::from_str(&message).unwrap_or(Value::Null)));
                     }
@@ -1522,8 +1527,8 @@ impl App {
                 &mut 0,
             )?;
             view.set_mode(self.shared.settings.borrow()["modo"].as_str().unwrap_or_default());
-            view.web.NavigateToString(&HSTRING::from(pages::bar(&self.shared.settings.borrow())))?;
         }
+        serve_bar(&self.shared, &view)?;
         open_in_tabs(&self.shared, &view.web)?;
         dismiss_popup(&self.shared, &view.controller)?;
         extensions::start(&self.shared, &view.web, &self.extensions);
@@ -1573,7 +1578,15 @@ impl App {
             },
             Msg::Page(_, message) if message["extension"].is_string() => {
                 let id = message["extension"].as_str().unwrap_or_default();
-                self.change_extension(id, message["orden"] == "quitar");
+                if message["orden"] == "quitar" {
+                    return self.change_extension(id, true);
+                }
+                // La pregunta es de Windows: ninguna página puede contestarla.
+                match extensions::question(id) {
+                    Some(question) if system::confirm(self.hwnd(), &question) => self.change_extension(id, false),
+                    Some(_) => self.shared.send(Msg::Extensions(None)),
+                    None => self.shared.send(Msg::Extensions(Some("No se encuentra o no se entiende.".into()))),
+                }
             },
             Msg::Install => self.download_extension(),
             Msg::Extensions(error) => {

@@ -1,4 +1,4 @@
-//! La personalización: colores, formas y buscador. La elige `ferox.internal/ajustes` y la aplican
+//! La personalización: colores, formas y buscador. La elige `ferox://interno/ajustes` y la aplican
 //! `tema.js` y `tema.css` en la barra y en las páginas propias.
 
 use std::fs;
