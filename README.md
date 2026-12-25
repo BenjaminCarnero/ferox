@@ -27,7 +27,7 @@ Con Rust 1.100 o posterior y las herramientas de C++ de Visual Studio: `cargo bu
 
 Para publicar una versión se sube `version` en `Cargo.toml`, se suben los cambios y se ejecuta `publicar.ps1 -Publicar`. Hace falta la clave privada, que no está en este repositorio.
 
-Con el navegador de verdad, sin que se vea ninguna ventana (hace falta Node 24): `cargo build --features pruebas` y `node tests/navegador.mjs target/debug/ferox.exe`. Lo que protege FEROX y cómo está en [SEGURIDAD.md](SEGURIDAD.md).
+Con el navegador de verdad, sin que se vea ninguna ventana (hace falta Node 24): `cargo build --features pruebas` y `node tests/navegador.mjs target/debug/ferox.exe`. Usa los filtros y la versión del FEROX instalado. GitHub repite estas pruebas y `cargo test` en cada propuesta de cambios y en cada subida a `main`. Lo que protege FEROX y cómo está en [SEGURIDAD.md](SEGURIDAD.md).
 
 ## Licencia
 
