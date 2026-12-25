@@ -283,6 +283,12 @@ pub fn message(window: HWND, text: &str) {
     unsafe { MessageBoxW(Some(window), &HSTRING::from(text), w!("FEROX"), MB_OK | MB_ICONINFORMATION) };
 }
 
+/// Un aviso de que algo ha fallado: además queda en el registro.
+pub fn failure(window: HWND, text: &str) {
+    crate::log::error(text);
+    message(window, text);
+}
+
 pub fn confirm(window: HWND, text: &str) -> bool {
     #[cfg(feature = "pruebas")]
     if std::env::var_os("FEROX_PRUEBA").is_some() {

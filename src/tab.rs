@@ -267,6 +267,17 @@ pub struct View {
     pub environment: ICoreWebView2Environment,
 }
 
+/// Qué proceso del motor ha fallado, con los números que usa WebView2.
+pub fn process_failure(args: &ICoreWebView2ProcessFailedEventArgs) -> String {
+    let (mut kind, mut reason, mut code) = Default::default();
+    let _ = unsafe { args.ProcessFailedKind(&mut kind) };
+    if let Ok(args) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+        let _ = unsafe { args.Reason(&mut reason) };
+        let _ = unsafe { args.ExitCode(&mut code) };
+    }
+    format!("Falló un proceso del motor: tipo {}, motivo {}, código {code:#x}", kind.0, reason.0)
+}
+
 pub fn text(read: impl FnOnce(*mut PWSTR) -> Result<()>) -> String {
     let mut value = PWSTR::null();
     match read(&mut value) {
@@ -1260,6 +1271,13 @@ impl View {
                     let Some(args) = args else { return Ok(()) };
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED;
                     args.ProcessFailedKind(&mut kind)?;
+                    // Los que son del motor entero los anota la barra; una vez basta.
+                    if !private && matches!(kind, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                        | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
+                        | COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED)
+                    {
+                        crate::log::error(&process_failure(&args));
+                    }
                     match kind {
                         COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
                             s.send(Msg::EngineDied);

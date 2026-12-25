@@ -1,8 +1,8 @@
 // Ataques contra un FEROX de verdad, con un perfil temporal y en un escritorio que no se ve.
 //   cargo build --features pruebas
-//   node tests/navegador.mjs target/debug/ferox.exe [https] [datos] [privado] [extensiones]
+//   node tests/navegador.mjs target/debug/ferox.exe [https] [datos] [privado] [extensiones] [volumen] [actualiza] [programas] [registro]
 // Usa los filtros ya bajados por el FEROX instalado, que solo lee.
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -83,10 +83,10 @@ class Ferox {
   fichero(nombre) { return path.join(this.datos, nombre) }
   lee(nombre) { try { return fs.readFileSync(this.fichero(nombre), 'utf8') } catch { return null } }
   escribe(nombre, texto) { fs.mkdirSync(path.dirname(this.fichero(nombre)), {recursive: true}); fs.writeFileSync(this.fichero(nombre), texto) }
-  async abre() {
+  async abre(programa = exe) {
     this.puerto = await puertoLibre();
-    const env = {...process.env, FEROX_DATA: this.datos, FEROX_PRUEBA: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${this.puerto} --mute-audio`};
-    const guion = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(aqui, 'oculto.ps1'), path.resolve(exe), '50'];
+    const env = {...process.env, FEROX_DATA: this.datos, FEROX_PRUEBA: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${this.puerto}`};
+    const guion = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(aqui, 'oculto.ps1'), path.resolve(programa), '50'];
     const p = spawn('powershell', guion, {env, stdio: ['ignore', 'pipe', 'inherit']});
     this.fin = new Promise(r => p.on('exit', r));
     this.pid = await new Promise(r => p.stdout.once('data', d => r(+d)));
@@ -253,10 +253,11 @@ const ataques = {
     await f.pide('prueba-abre', {texto: 'ferox://interno/ajustes'});
     const ajustes = await f.pagina('ferox://interno/ajustes');
     comprueba('la página de ajustes funciona', await hasta(() => f.evalua(ajustes, `!document.querySelector('#ajustes').hidden`)));
-    await hasta(() => web.informe.some(i => i.via === 'secuestro'), 10000);
+    const entro = via => web.informe.some(i => i.entra && i.via === via && i.url.includes('/normal'));
+    await hasta(() => web.informe.some(i => i.via === 'secuestro') && ['declarado', 'inyectado', 'depurador'].every(entro), 20000);
     await espera(2000);
     const entradas = web.informe.filter(i => i.entra && i.via !== 'secuestro'), propias = i => !i.url.startsWith('http');
-    comprueba('la extensión funciona en las webs', ['declarado', 'inyectado', 'depurador'].every(v => entradas.some(i => i.via === v && i.url.includes('/normal'))), web.informe);
+    comprueba('la extensión funciona en las webs', ['declarado', 'inyectado', 'depurador'].every(entro), web.informe);
     comprueba('no entra en las páginas propias ni en la barra', !entradas.some(propias), entradas.filter(propias));
     comprueba('y lo ha intentado', ['historial', 'ajustes', 'barra'].every(p => web.informe.some(i => i.entra === false && i.url.includes(p))), web.informe);
     comprueba('no cambia los ajustes', !f.lee('ajustes.json')?.includes('#010203'), f.lee('ajustes.json'));
@@ -278,6 +279,133 @@ const ataques = {
     await pideOtra();
     comprueba('si se contesta que sí, se añade', await hasta(() => f.lee(`extensiones/${otra}/manifest.json`)));
     await f.cierra();
+    await f.tira();
+  },
+
+  async volumen() {
+    const web = await servidor(), f = new Ferox(), sitio = `http://sitio.localhost:${web.puerto}/`;
+    const suena = async n => {
+      await f.pide('prueba-abre', {texto: sitio + n});
+      const p = await f.pagina('/' + n);
+      await espera(800);
+      // A -80 dB no se oye. Con `--mute-audio` tampoco lo oiría la página de mezcla.
+      await orden(p, 'Runtime.evaluate', {userGesture: true, expression: `(() => { const c = new AudioContext(), o = c.createOscillator(), g = c.createGain(); g.gain.value = .0001; window.contexto = c; o.connect(g).connect(c.destination); o.start() })()`});
+      return f.evalua(f.barra, 'activa');
+    };
+    await f.abre();
+    const una = await suena('una'), otra = await suena('otra');
+    const mezcla = () => f.destinos().then(d => d.find(t => t.url.endsWith('/mezcla.html')));
+    comprueba('sin usarlo no hay página de mezcla', !await mezcla());
+    await f.pide('volumen', {id: una, valor: 200, fin: true});
+    const pagina = await hasta(mezcla);
+    comprueba('al cambiar el volumen se abre', !!pagina, f.lee('avisos.txt'));
+    await espera(2000);
+    // Mide lo que entra y lo que sale de la ganancia de la otra pestaña.
+    await f.evalua(pagina, `{ const crea = AudioContext.prototype.createGain;
+      AudioContext.prototype.createGain = function () { const g = crea.call(this), a = this.createAnalyser(); g.connect(a); window.ultima = {g, a}; return g } }`);
+    const nivel = () => f.evalua(pagina, `(() => { const {a} = ultima, d = new Float32Array(a.fftSize); a.getFloatTimeDomainData(d); return Math.sqrt(d.reduce((s, x) => s + x * x, 0) / d.length) })()`);
+    const niveles = {};
+    for (const valor of [100, 50, 600, 9999]) {
+      if (valor === 100) await f.pide('volumen', {id: otra, valor: 101, fin: false}); // al 100 % justo no se capta
+      else await f.pide('volumen', {id: otra, valor, fin: false});
+      await espera(1500);
+      niveles[valor] = await nivel();
+    }
+    const veces = (a, b) => niveles[a] / niveles[b];
+    comprueba('al 50 % suena la mitad', Math.abs(veces(50, 100) - .5) < .05, niveles);
+    comprueba('al 600 % suena seis veces más', Math.abs(veces(600, 100) - 6) < .3, niveles);
+    comprueba('no pasa del 600 %', Math.abs(veces(9999, 600) - 1) < .05, niveles);
+    await f.pide('sonido', {id: otra});
+    await espera(1000);
+    comprueba('silenciada no suena', await nivel() < niveles[50] / 100, await nivel());
+    await f.pide('sonido', {id: otra});
+    for (const id of [una, otra]) await f.pide('volumen', {id, valor: 100, fin: true});
+    comprueba('todas al 100 %, la página de mezcla se cierra', await hasta(async () => !await mezcla()));
+    comprueba('sin ningún aviso', !f.lee('avisos.txt'), f.lee('avisos.txt'));
+    await f.cierra();
+    await f.tira();
+  },
+
+  /** De la versión instalada a esta, con un perfil temporal. Se arranca una copia: la instalada se actualizaría sola. */
+  async actualiza() {
+    const web = await servidor(), f = new Ferox(), sitio = `http://sitio.localhost:${web.puerto}/`;
+    const antes = f.fichero('antes.exe'), id = 'abcdefghijklmnopabcdefghijklmnop';
+    fs.copyFileSync(path.join(process.env.LOCALAPPDATA, 'Programs', 'Ferox', 'ferox.exe'), antes);
+    f.escribe('ajustes.json', JSON.stringify({acento: '#0a0b0c', buscador: 'https://buscador.test/?q='}));
+    f.escribe(`extensiones/${id}/manifest.json`, JSON.stringify({manifest_version: 3, name: 'Mía', version: '1',
+      content_scripts: [{matches: ['<all_urls>'], js: ['c.js'], exclude_matches: ['https://ferox.internal/*']}]}));
+    f.escribe(`extensiones/${id}/c.js`, `document.documentElement.dataset.mia = 'si'`);
+    const datosWeb = p => f.evalua(p, `[localStorage.dato, document.cookie, document.documentElement.dataset.mia].join()`);
+    await f.abre(antes);
+    await f.pide('ir', {texto: sitio + 'normal'});
+    const vieja = await f.pagina('/normal');
+    await espera(1500);
+    await f.evalua(vieja, `localStorage.dato = 'guardado'`);
+    await f.pide('estrella');
+    await f.pide('escudo');
+    await f.pide('nueva');
+    await espera(1000);
+    await f.pide('ir', {texto: 'https://ferox.internal/marcadores'});
+    await espera(6000);
+    await f.cierra();
+    const ficheros = ['marcadores.json', 'historial.jsonl', 'ajustes.json', 'sin-escudos.txt'], previos = ficheros.map(n => f.lee(n));
+    comprueba('la versión anterior dejó datos', previos.every(Boolean) && f.lee('sesion.json')?.includes('ferox.internal/marcadores'), [previos, f.lee('sesion.json')]);
+
+    await f.abre();
+    comprueba('vuelve la página propia que estaba abierta', !!await f.pagina('ferox://interno/marcadores'), (await f.destinos()).map(t => t.url));
+    for (const [i, n] of ficheros.entries()) comprueba(`${n} sigue igual`, n === 'historial.jsonl' ? f.lee(n)?.startsWith(previos[i]) : f.lee(n) === previos[i], [previos[i], f.lee(n)]);
+    const marcadas = await f.evalua(await f.pagina('ferox://interno/marcadores'), 'document.body.innerText');
+    comprueba('los marcadores se ven', marcadas?.includes('/normal'), marcadas);
+    await f.evalua(f.barra, `pide('activar',{id:[...vistas.keys()].find(i => i !== activa)})`);
+    const nueva = await f.pagina('/normal');
+    await espera(1500);
+    comprueba('la web conserva sesión y datos, y la extensión funciona', await datosWeb(nueva) === 'guardado,perfil=normal,si', await datosWeb(nueva));
+    comprueba('sin ningún aviso', !f.lee('avisos.txt'), f.lee('avisos.txt'));
+    await f.cierra();
+    await f.tira();
+  },
+
+  /** FEROX abierto desde Descargas, con programas ajenos al lado que se llaman como los de Windows. */
+  async programas() {
+    const f = new Ferox(), copia = f.fichero('ferox.exe');
+    fs.copyFileSync(exe, copia);
+    // No son programas: intentar arrancarlos da un error que se distingue de no tener red.
+    for (const n of ['curl.exe', 'tar.exe']) f.escribe(n, 'intruso');
+    const sinRed = {...process.env, FEROX_DATA: f.fichero('datos'), HTTPS_PROXY: 'http://127.0.0.1:1'};
+    const {stderr} = spawnSync(copia, ['--update-filters'], {env: sinRed, encoding: 'utf8', windowsHide: true, timeout: 60000});
+    comprueba('no ejecuta el curl.exe que hay en su carpeta', stderr.includes('no se pudo bajar'), stderr);
+    await f.tira();
+  },
+
+  async registro() {
+    const web = await servidor(), f = new Ferox(), sitio = `http://sitio.localhost:${web.puerto}/`;
+    const lineas = () => (f.lee('errores.log') || '').split('\n').filter(Boolean);
+    // FEROX apunta la caída y luego vuelve a pedir la página. Con el equipo cargado tarda más de seis segundos.
+    const veces = n => web.visto.filter(v => v.url === n).length;
+    const rompe = async n => {
+      const p = await f.pagina(n);
+      await hasta(() => veces(n));
+      orden(p, 'Page.crash').catch(() => {});
+      return hasta(() => veces(n) > 1, 20000);
+    };
+    f.escribe('marcadores.json', 'roto');
+    await f.abre();
+    comprueba('un fichero dañado queda apuntado', lineas().length === 1 && /^\d{4}(-\d\d){2} [\d:]{8} [\d.]+ .*marcadores\.json/.test(lineas()[0]), lineas());
+    comprueba('sin el nombre del usuario', !f.lee('errores.log')?.includes(os.homedir()), lineas());
+    await f.pide('prueba-abre', {texto: sitio + 'secreto-abc', privada: true});
+    const repuesta = await rompe('/secreto-abc');
+    comprueba('lo de una pestaña privada no se apunta', repuesta && lineas().length === 1, lineas());
+    await f.pide('prueba-abre', {texto: sitio + 'normal'});
+    const otra = await rompe('/normal');
+    comprueba('una página que se cae sí', lineas().length === 2 && lineas()[1].includes('proceso del motor'), lineas());
+    comprueba('y se repone', otra);
+    await f.pide('prueba-fallo', {texto: sitio + 'normal'}).catch(() => {});
+    await f.fin;
+    comprueba('un cierre inesperado también', /se cerró por un fallo.*src.browser\.rs.*de prueba/.test(lineas()[2]), lineas());
+    comprueba('sin ninguna dirección', !/sitio\.localhost|secreto|normal/.test(f.lee('errores.log')), lineas());
+    await f.abre();
+    await f.cierra();
+    comprueba('abrir y cerrar sin problemas no apunta nada', lineas().length === 3, lineas());
     await f.tira();
   },
 };

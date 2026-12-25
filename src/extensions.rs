@@ -16,7 +16,8 @@ use webview2_com::*;
 use url::Url;
 use windows::core::{HSTRING, Interface, Result};
 
-use crate::shields::{curl, data_dir, quiet};
+use crate::log;
+use crate::shields::{curl, data_dir, quiet, windows_program};
 use crate::system::sha256;
 use crate::tab::{Msg, Shared, text};
 
@@ -162,7 +163,7 @@ pub fn prepare() -> Vec<Value> {
             continue;
         }
         if mine.exists() && let Err(error) = install(&dir, &mine) {
-            eprintln!("No se actualizó la extensión {id}: {error}");
+            log::error(&format!("No se actualizó la extensión {id}: {error}"));
         }
         let _ = fs::remove_dir_all(&dir); // también las que se bajaron y no se llegaron a aceptar
     }
@@ -401,7 +402,7 @@ pub fn download(id: &str, engine: &str) -> std::result::Result<(), String> {
         let _ = fs::remove_dir_all(&to);
         fs::create_dir_all(&to).map_err(failed)?;
         // tar.exe viene con Windows, abre ZIP y no deja escribir fuera de la carpeta.
-        if !quiet("tar.exe").arg("-xf").arg(&package).arg("-C").arg(&to).status().map_err(failed)?.success() {
+        if !quiet(&windows_program("tar.exe")).arg("-xf").arg(&package).arg("-C").arg(&to).status().map_err(failed)?.success() {
             return Err("No se pudo abrir el paquete de la tienda.".into());
         }
         let path = to.join("manifest.json");
@@ -450,7 +451,7 @@ pub fn look_for_updates(installed: &[Value], engine: &str) {
         let Some(answer) = curl().args(["--max-time", "60"]).arg(url).output().ok().filter(|o| o.status.success()) else { return };
         for id in outdated(&String::from_utf8_lossy(&answer.stdout)) {
             if let Err(error) = download(&id, &engine) {
-                eprintln!("No se bajó la versión nueva de {id}: {error}");
+                log::error(&format!("No se bajó la versión nueva de {id}: {error}"));
             }
         }
         let _ = fs::write(&stamp, format!("{:?}", SystemTime::now()));

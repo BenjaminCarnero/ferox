@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use crate::log;
 use crate::shields::replace;
 
 const DAY: Duration = Duration::from_secs(24 * 3600);
@@ -28,7 +29,7 @@ thread_local! {
 }
 
 fn tell(text: String) {
-    eprintln!("{text}");
+    log::error(&text);
     TROUBLE.with_borrow_mut(|t| t.notices.push(text));
 }
 

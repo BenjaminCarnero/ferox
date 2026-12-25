@@ -20,11 +20,11 @@ use winit::platform::windows::IconExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Theme, Window, WindowId};
 
-use crate::{disk, extensions, pages, settings, volume};
+use crate::{disk, extensions, log, pages, settings, volume};
 use crate::shields::{Shields, data_dir};
 use crate::store::{Store, load_session, save_session};
 use crate::system;
-use crate::tab::{Msg, NewWindow, PageState, Place, Shared, Shortcut, TabId, View, Wake, dismiss_popup, flag, open_in_tabs, processes, serve_bar, set_canvas, text,
+use crate::tab::{Msg, NewWindow, PageState, Place, Shared, Shortcut, TabId, View, Wake, dismiss_popup, flag, open_in_tabs, process_failure, processes, serve_bar, set_canvas, text,
     watch_keys,
 };
 
@@ -436,7 +436,7 @@ impl App {
             }
         };
         if let Err(error) = created {
-            eprintln!("No se pudo crear la página: {error}");
+            log::error(&format!("No se pudo crear la página: {error}"));
         }
     }
 
@@ -981,6 +981,8 @@ impl App {
             #[cfg(feature = "pruebas")]
             "prueba-borrar" => self.clear_data(),
             #[cfg(feature = "pruebas")]
+            "prueba-fallo" => panic!("de prueba en {typed}"),
+            #[cfg(feature = "pruebas")]
             "prueba-claves" => {
                 let saves = |v: &View| {
                     let settings = unsafe { v.web.Settings() }.and_then(|s| s.cast::<ICoreWebView2Settings4>());
@@ -1104,7 +1106,7 @@ impl App {
         match result.and_then(|()| extensions::question(id).ok_or("No se entiende su manifest.json.".into())) {
             Ok(question) if system::confirm(self.hwnd(), &question) => self.change_extension(id, false),
             Ok(_) => extensions::refuse(id),
-            Err(error) => system::message(self.hwnd(), &error),
+            Err(error) => system::failure(self.hwnd(), &error),
         }
     }
 
@@ -1181,7 +1183,7 @@ impl App {
     fn no_volume(&mut self, error: &str) {
         self.close_mixer();
         self.tabs.iter_mut().for_each(|t| t.volume = 100);
-        system::message(self.hwnd(), &format!("No se pudo cambiar el volumen.\n{error}"));
+        system::failure(self.hwnd(), &format!("No se pudo cambiar el volumen.\n{error}"));
     }
 
     fn extension_menu(&mut self) {
@@ -1331,7 +1333,7 @@ impl App {
         let window = self.hwnd();
         let done = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
             if let Err(error) = result {
-                system::message(window, &format!("No se pudo borrar todo: {error}"));
+                system::failure(window, &format!("No se pudo borrar todo: {error}"));
             }
             Ok(())
         }));
@@ -1341,7 +1343,7 @@ impl App {
                 web.Profile()?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingDataAll(&done)
             });
             if let Err(error) = cleared {
-                system::message(window, &format!("No se pudo borrar: {error}"));
+                system::failure(window, &format!("No se pudo borrar: {error}"));
             }
         }
     }
@@ -1431,7 +1433,7 @@ impl App {
                         _ => view.print(),
                     };
                     if let Err(error) = done {
-                        eprintln!("{shortcut:?}: {error}");
+                        log::error(&format!("{shortcut:?}: {error}"));
                     }
                 }
             },
@@ -1470,7 +1472,7 @@ impl App {
                 if let Some(pending) = tab.pending.take() {
                     pending.refuse();
                 }
-                eprintln!("No se pudo abrir la página: {error}");
+                log::error(&format!("No se pudo abrir la página: {error}"));
                 if active {
                     self.shown = 0; // no dejar otra página bajo esta pestaña
                     self.layout();
@@ -1509,6 +1511,7 @@ impl App {
                     let (Some(web), Some(args)) = (web, args) else { return Ok(()) };
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED;
                     args.ProcessFailedKind(&mut kind)?;
+                    log::error(&process_failure(&args)); // aquí llegan también los del motor entero
                     if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
                         web.Navigate(&HSTRING::from(pages::BAR))?;
                     }
@@ -1557,7 +1560,7 @@ impl App {
                 }
             },
             Msg::Environment(Err(error)) | Msg::BarReady(Err(error)) => {
-                system::message(self.hwnd(), &format!(
+                system::failure(self.hwnd(), &format!(
                     "FEROX no pudo iniciar WebView2, el motor web de Windows.\n\n{error}"
                 ));
                 event_loop.exit();
@@ -1573,7 +1576,7 @@ impl App {
                 if let Some(environment) = &self.environment
                     && let Err(error) = processes(environment, move |list| shared.send(Msg::Memory(id, list)))
                 {
-                    eprintln!("No se pudo medir la memoria: {error}");
+                    log::error(&format!("No se pudo medir la memoria: {error}"));
                 }
             },
             Msg::Page(_, message) if message["extension"].is_string() => {
@@ -1591,7 +1594,7 @@ impl App {
             Msg::Install => self.download_extension(),
             Msg::Extensions(error) => {
                 if let Some(error) = error {
-                    system::message(self.hwnd(), &format!("La extensión ha dado un error.\n{error}"));
+                    system::failure(self.hwnd(), &format!("La extensión ha dado un error.\n{error}"));
                 }
                 self.extensions = extensions::installed();
                 for view in self.tabs.iter().filter(|t| t.url == pages::EXTENSIONS).filter_map(|t| t.view.as_ref()) {
@@ -1601,7 +1604,7 @@ impl App {
             Msg::PopupReady(ready) => {
                 if let Err(error) = ready.and_then(|controller| self.on_popup_ready(controller)) {
                     self.close_popup();
-                    system::message(self.hwnd(), &format!("No se pudo abrir la extensión.\n{error}"));
+                    system::failure(self.hwnd(), &format!("No se pudo abrir la extensión.\n{error}"));
                 }
             },
             Msg::PopupSize(width, height) => {
@@ -1643,7 +1646,7 @@ impl App {
             },
             Msg::Page(_, message) if message.get("imagen").is_some() => {
                 if let Err(error) = settings::save_image(message["imagen"].as_str()) {
-                    system::message(self.hwnd(), &format!("No se pudo guardar la imagen.\n{error}"));
+                    system::failure(self.hwnd(), &format!("No se pudo guardar la imagen.\n{error}"));
                 }
             },
             Msg::Memory(id, list) => self.report_memory(id, &list),
@@ -1913,7 +1916,7 @@ impl ApplicationHandler<Wake> for App {
         match event_loop.create_window(attributes) {
             Ok(window) => self.window = Some(window),
             Err(error) => {
-                system::message(HWND::default(), &format!("No se pudo crear la ventana: {error}"));
+                system::failure(HWND::default(), &format!("No se pudo crear la ventana: {error}"));
                 event_loop.exit();
                 return;
             },

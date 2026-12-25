@@ -4,6 +4,7 @@
 mod browser;
 mod disk;
 mod extensions;
+mod log;
 mod pages;
 mod settings;
 mod shields;
@@ -30,13 +31,14 @@ fn report(result: Result<(), String>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            log::error(&error);
             ExitCode::FAILURE
         },
     }
 }
 
 fn main() -> ExitCode {
+    log::watch_panics();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--update-filters") => return report(shields::update()),

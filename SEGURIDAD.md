@@ -8,11 +8,21 @@ Lo que el código tiene que seguir cumpliendo. `tests/navegador.mjs` lo comprueb
 - Si un sitio escrito sin `http://` no responde con HTTPS, se pregunta antes de abrirlo sin cifrar, con «No» por defecto.
 - Un error que no se reconoce cuenta como error de certificado.
 
+## Programas de Windows
+
+- `curl.exe` y `tar.exe` se llaman siempre con su ruta entera (`shields::windows_program`), nunca solo por el nombre.
+
 ## Datos del usuario
 
 - Los ficheros JSON pasan por `disk::Json`: se comprueban al leer, se escriben enteros o nada y tienen copias.
 - Uno dañado se aparta con otro nombre, no se borra. Uno que no se puede leer no se pisa.
 - El historial no tiene copias: lo que se borra tiene que desaparecer.
+
+## Registro de errores
+
+- `errores.log` está en la carpeta de datos y no sale del equipo.
+- `log::error` tacha las direcciones con `://` y la carpeta del usuario. Un servidor escrito suelto no lo reconoce: no se pone en el mensaje.
+- El fallo de una página privada no se apunta.
 
 ## Pestañas privadas
 

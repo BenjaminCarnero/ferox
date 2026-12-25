@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, from_value, json};
 
 use crate::disk::{self, Json};
+use crate::log;
 use crate::shields::data_dir;
 
 const HISTORY_MAX: usize = 5000;
@@ -58,7 +59,7 @@ fn parse_history(data: &[u8]) -> Vec<Visit> {
 fn append(text: &str) {
     let file = fs::OpenOptions::new().create(true).append(true).open(history_path());
     if let Err(error) = file.and_then(|mut f| f.write_all(text.as_bytes())) {
-        eprintln!("No se guardó el historial: {error}");
+        log::error(&format!("No se guardó el historial: {error}"));
     }
 }
 

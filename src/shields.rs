@@ -1,7 +1,9 @@
 //! Escudos: el motor `adblock` de Brave con las listas que Brave activa por defecto en escritorio.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::Write;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,6 +17,9 @@ use adblock::resources::{PermissionMask, Resource};
 use adblock::Engine;
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+use crate::log;
 
 const UASSETS: &str = "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/";
 const BRAVE: &str = "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/";
@@ -141,8 +146,16 @@ pub fn is_stale() -> bool {
         .unwrap_or(true)
 }
 
-/// Un programa de Windows, sin que aparezca una consola.
-pub fn quiet(program: &str) -> Command {
+/// Ruta entera de un programa de Windows. Con solo el nombre se ejecutaría antes el que hubiera
+/// junto a `ferox.exe`, y FEROX se puede abrir desde Descargas.
+pub fn windows_program(name: &str) -> PathBuf {
+    let mut dir = [0; 260];
+    let length = unsafe { GetSystemDirectoryW(Some(&mut dir)) } as usize;
+    PathBuf::from(OsString::from_wide(&dir[..length])).join(name)
+}
+
+/// Un programa, sin que aparezca una consola.
+pub fn quiet(program: &Path) -> Command {
     let mut command = Command::new(program);
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     command
@@ -150,9 +163,13 @@ pub fn quiet(program: &str) -> Command {
 
 /// curl.exe viene con Windows: evita meter un cliente HTTP más en el binario.
 pub fn curl() -> Command {
-    let mut curl = quiet("curl.exe");
+    let mut curl = quiet(&windows_program("curl.exe"));
     curl.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https"]);
     curl
+}
+
+fn file_name(url: &str) -> &str {
+    url.rsplit('/').next().unwrap_or(url)
 }
 
 /// Descarga y compila las listas. Se ejecuta en un proceso aparte (`--update-filters`) para que
@@ -182,9 +199,9 @@ pub fn update() -> Result<(), String> {
         let text = fs::read_to_string(path(i)).unwrap_or_default();
         if text.is_empty() {
             if url.ends_with("/easylist.txt") {
-                return Err(format!("no se pudo bajar {url}"));
+                return Err(format!("no se pudo bajar {}", file_name(url)));
             }
-            eprintln!("aviso: se omite {url}");
+            log::error(&format!("No se bajó una lista de filtros, se omite: {}", file_name(url)));
             continue;
         }
         // A las listas de idioma Brave no les da ese permiso.
@@ -332,6 +349,14 @@ impl Shields {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_programs_have_their_full_path() {
+        for name in ["curl.exe", "tar.exe"] {
+            let path = windows_program(name);
+            assert!(path.is_absolute() && path.is_file(), "{path:?}");
+        }
+    }
 
     fn shields(rules: &str) -> Shields {
         Shields { engine: engine(rules), first_party: engine("/propio.js") }

@@ -89,7 +89,7 @@ fn update(feed: &str, exe: &Path) -> Result<Option<String>, String> {
             return Err("la versión bajada no es la anunciada".into());
         }
         // Que arranque en este equipo antes de quitar la que funciona.
-        let answer = quiet(&new.to_string_lossy()).arg("--version").output().map_err(|e| e.to_string())?;
+        let answer = quiet(&new).arg("--version").output().map_err(|e| e.to_string())?;
         if String::from_utf8_lossy(&answer.stdout).trim() != version {
             return Err("la versión nueva no arranca".into());
         }
@@ -109,7 +109,7 @@ pub fn watch(ready: impl Fn(String) + Send + 'static) {
             match update(&feed, &exe) {
                 Ok(Some(version)) => return ready(version),
                 Ok(None) => {},
-                Err(error) => eprintln!("FEROX no se actualizó: {error}"),
+                Err(error) => crate::log::error(&format!("FEROX no se actualizó: {error}")),
             }
             std::thread::sleep(LOOK_EVERY);
         }

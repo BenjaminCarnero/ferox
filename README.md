@@ -17,6 +17,8 @@ Navegador ligero para Windows, escrito en Rust sobre WebView2. *Browse free. Sta
 
 Windows puede avisar de «editor desconocido»: el programa no lleva un certificado de Windows.
 
+Si algo falla, queda apuntado en `%LOCALAPPDATA%\Ferox\errores.log`, sin las webs que visitas. Ese archivo no se envía a nadie.
+
 FEROX no envía datos de uso, pero WebView2, el motor de Microsoft, [envía los que considera necesarios](https://learn.microsoft.com/microsoft-edge/webview2/concepts/data-privacy).
 
 ## Compilar
