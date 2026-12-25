@@ -5,6 +5,10 @@ version = "0.5.0"
 edition = "2024"
 license = "MPL-2.0"
 
+[features]
+# Órdenes para `tests/navegador.mjs`. Una versión publicada no puede llevarlas: ver `main.rs`.
+pruebas = []
+
 [dependencies]
 adblock = "0.14"
 base64 = "0.23"

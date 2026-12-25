@@ -1,0 +1,143 @@
+// Ataques contra un FEROX de verdad, con un perfil temporal y en un escritorio que no se ve.
+//   cargo build --features pruebas
+//   node tests/navegador.mjs target/debug/ferox.exe [https] [datos] [privado] [extensiones]
+// Usa los filtros ya bajados por el FEROX instalado, que solo lee.
+import {spawn} from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+const [exe, ...elegidas] = process.argv.slice(2), aqui = import.meta.dirname;
+const espera = ms => new Promise(r => setTimeout(r, ms));
+let fallos = 0;
+const comprueba = (que, bien, detalle = '') => {
+  if (!bien) fallos++;
+  console.log(`${bien ? 'BIEN ' : 'FALLO'} ${que}${bien || detalle === '' ? '' : ': ' + JSON.stringify(detalle)}`);
+};
+async function hasta(que, ms = 8000) {
+  for (const fin = Date.now() + ms; Date.now() < fin; await espera(150)) { const v = await que(); if (v) return v }
+}
+
+// Certificado de «otro.sitio» firmado por él mismo: no vale para nadie. La clave no protege nada.
+const cert = fs.readFileSync(path.join(aqui, 'certificado-falso.pem'));
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+/** Un puerto que contesta con y sin cifrado, como haría alguien en medio de la conexión. */
+async function servidor(cortaTls = false) {
+  const visto = [], informe = [];
+  const atiende = (q, r) => {
+    visto.push({tls: !!q.socket.encrypted, url: q.url, host: q.headers.host, cookie: q.headers.cookie || ''});
+    r.setHeader('access-control-allow-origin', '*');
+    if (q.url === '/informe') {
+      let texto = '';
+      return q.on('data', d => texto += d).on('end', () => { informe.push(JSON.parse(texto)); r.end() });
+    }
+    if (q.url.startsWith('/icono')) return r.setHeader('content-type', 'image/png').end(PNG);
+    const nombre = q.url.slice(1);
+    r.setHeader('content-type', 'text/html');
+    if (nombre === 'normal') r.setHeader('set-cookie', 'perfil=normal; Max-Age=9999; Path=/');
+    if (nombre.startsWith('secreto')) r.setHeader('set-cookie', 'oculta=si; Max-Age=9999; Path=/');
+    // La barra atacada se convierte en esta página, que intenta darle órdenes a FEROX.
+    const ordena = nombre === 'ordena' ? `<script>chrome.webview.postMessage({c:'prueba-abre',texto:'http://'+location.host+'/colada'})</script>` : '';
+    r.end(`<!doctype html><title>${nombre}</title><link rel=icon href="/icono-${nombre}.png">hola${ordena}`);
+  };
+  const claro = http.createServer(atiende), cifrado = https.createServer({key: cert, cert}, atiende);
+  const puerta = net.createServer(s => {
+    s.on('error', () => {});
+    s.once('readable', () => {
+      const b = s.read(1);
+      if (!b) return;
+      if (b[0] === 0x16 && cortaTls) return s.resetAndDestroy();
+      s.unshift(b);
+      (b[0] === 0x16 ? cifrado : claro).emit('connection', s);
+    });
+  });
+  await new Promise(r => puerta.listen(0, '127.0.0.1', r));
+  return {puerto: puerta.address().port, visto, informe, puerta};
+}
+
+async function puertoLibre() {
+  const s = net.createServer();
+  await new Promise(r => s.listen(0, '127.0.0.1', r));
+  const {port} = s.address();
+  await new Promise(r => s.close(r));
+  return port;
+}
+
+const orden = (destino, method, params = {}) => new Promise((ok, mal) => {
+  const w = new WebSocket(destino.webSocketDebuggerUrl), fin = setTimeout(() => { mal(Error('sin respuesta: ' + method)); w.close() }, 6000);
+  w.onopen = () => w.send(JSON.stringify({id: 1, method, params}));
+  w.onerror = () => { clearTimeout(fin); mal(Error('sin conexión: ' + method)) };
+  w.onmessage = m => { const d = JSON.parse(m.data); if (d.id === 1) { clearTimeout(fin); ok(d.result); w.close() } };
+});
+
+class Ferox {
+  constructor() {
+    this.datos = fs.mkdtempSync(path.join(os.tmpdir(), 'ferox-prueba-'));
+    const mio = path.join(process.env.LOCALAPPDATA, 'Ferox');
+    for (const f of ['engine.dat', 'engine-propio.dat', 'resources.json']) fs.copyFileSync(path.join(mio, f), this.fichero(f));
+  }
+  fichero(nombre) { return path.join(this.datos, nombre) }
+  lee(nombre) { try { return fs.readFileSync(this.fichero(nombre), 'utf8') } catch { return null } }
+  escribe(nombre, texto) { fs.mkdirSync(path.dirname(this.fichero(nombre)), {recursive: true}); fs.writeFileSync(this.fichero(nombre), texto) }
+  async abre() {
+    this.puerto = await puertoLibre();
+    const env = {...process.env, FEROX_DATA: this.datos, FEROX_PRUEBA: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${this.puerto} --mute-audio`};
+    const guion = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(aqui, 'oculto.ps1'), path.resolve(exe), '50'];
+    const p = spawn('powershell', guion, {env, stdio: ['ignore', 'pipe', 'inherit']});
+    this.fin = new Promise(r => p.on('exit', r));
+    this.pid = await new Promise(r => p.stdout.once('data', d => r(+d)));
+    this.barra = await hasta(async () => (await this.destinos()).find(t => t.title === 'Barra de FEROX'), 20000);
+    if (!this.barra) throw Error('FEROX no ha abierto su barra');
+    await espera(1500);
+  }
+  async destinos() { try { return await (await fetch(`http://127.0.0.1:${this.puerto}/json`)).json() } catch { return [] } }
+  pagina(parte) { return hasta(async () => (await this.destinos()).find(t => t.type === 'page' && t.url.includes(parte))) }
+  async evalua(destino, expression) { return (await orden(destino, 'Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true})).result?.value }
+  pide(c, x = {}) { return this.evalua(this.barra, `pide(${JSON.stringify(c)},${JSON.stringify(x)})`) }
+  async cierra() { await this.pide('salir').catch(() => {}); await this.fin }
+  async mata() { process.kill(this.pid); await this.fin }
+  busca(palabra) {
+    const hallados = [], formas = [Buffer.from(palabra), Buffer.from(palabra, 'utf16le')];
+    for (const e of fs.readdirSync(this.datos, {recursive: true, withFileTypes: true})) {
+      if (!e.isFile()) continue;
+      const f = path.join(e.parentPath, e.name);
+      try { const b = fs.readFileSync(f); if (formas.some(x => b.includes(x))) hallados.push(path.relative(this.datos, f)) } catch {}
+    }
+    return hallados;
+  }
+  async tira() { for (let i = 0; i < 20; i++) try { return fs.rmSync(this.datos, {recursive: true, force: true}) } catch { await espera(300) } }
+}
+
+const ataques = {
+  async https() {
+    const falso = await servidor(), mudo = await servidor(true), f = new Ferox();
+    const enClaro = s => s.visto.filter(v => !v.tls && !v.url.startsWith('/icono')).map(v => v.host + v.url);
+    await f.abre();
+    await f.pide('ir', {texto: `banco.localhost:${falso.puerto}/cuenta`});
+    await espera(4000);
+    comprueba('un certificado falso no acaba en HTTP', !enClaro(falso).length, enClaro(falso));
+    comprueba('con un certificado falso ni se pregunta', !f.lee('avisos.txt')?.includes('banco'), f.lee('avisos.txt'));
+    const error = await f.pagina('banco.localhost');
+    comprueba('se ve el error del certificado', /no es privada|n.t private/.test(await f.evalua(error, 'document.body.innerText')), error?.url);
+
+    await f.pide('ir', {texto: `mudo.localhost:${mudo.puerto}/uno`});
+    await hasta(() => f.lee('avisos.txt')?.includes('mudo'), 15000);
+    await espera(1000);
+    comprueba('si no hay HTTPS se pregunta', f.lee('avisos.txt')?.includes('mudo.localhost'), f.lee('avisos.txt'));
+    comprueba('si se contesta que no, no se abre sin cifrar', !enClaro(mudo).length, enClaro(mudo));
+    f.escribe('respuesta.txt', 'si');
+    await f.pide('ir', {texto: `mudo.localhost:${mudo.puerto}/dos`});
+    comprueba('si se contesta que sí, se abre', await hasta(() => enClaro(mudo).length === 1, 15000), enClaro(mudo));
+    await f.cierra();
+    await f.tira();
+  },
+};
+
+const nombres = elegidas.length ? elegidas : Object.keys(ataques);
+for (const n of nombres) { console.log(`\n# ${n}`); await ataques[n]() }
+console.log(fallos ? `\n${fallos} fallos` : '\nTodo bien');
+process.exit(fallos ? 1 : 0);

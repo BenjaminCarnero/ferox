@@ -57,7 +57,7 @@ struct Tab {
     restore_scroll: bool,
     hidden_since: Instant,
     crashed: Option<Instant>,
-    /// Lo escrito sin `https://`, que se supuso: si falla se prueba sin cifrar o se busca.
+    /// Lo escrito sin `https://`, que se supuso: si falla, `after_failure` dice qué hacer.
     guess: Option<String>,
     /// No deja historial ni sesión guardada, y sus cookies se borran al cerrar la última.
     private: bool,
@@ -169,7 +169,8 @@ fn parse_address(engine: &str, input: &str) -> Url {
     if input.contains(char::is_whitespace) {
         return search();
     }
-    let local = input.starts_with("localhost") || input.starts_with("127.0.0.1");
+    // El servidor entero: `localhost.otro.com` no es este equipo.
+    let local = matches!(input.split(['/', ':', '?', '#']).next(), Some("localhost" | "127.0.0.1"));
     if input.contains("://") || input.starts_with("about:") || input.starts_with("data:") {
         return Url::parse(input).unwrap_or_else(|_| search());
     }
@@ -186,6 +187,30 @@ fn parse_address(engine: &str, input: &str) -> Url {
             Url::parse(&format!("http://{input}")).unwrap_or(url)
         },
         _ => url,
+    }
+}
+
+/// Qué hacer cuando falla una dirección escrita sin protocolo, en la que se supuso `https://`.
+#[derive(Debug, PartialEq)]
+enum Retry {
+    Search,
+    /// Nadie contesta con cifrado: preguntar si se abre sin él.
+    AskPlain,
+    /// Dejar a la vista el error del motor.
+    Stay,
+}
+
+/// Solo un fallo de conexión permite ofrecer abrirla sin cifrar. Con un certificado malo nunca: es
+/// justo lo que vería quien tenga a alguien en medio. Lo que no se conoce cuenta como certificado.
+fn after_failure(error: COREWEBVIEW2_WEB_ERROR_STATUS) -> Retry {
+    match error {
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => Retry::Search,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE
+        | COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED => Retry::AskPlain,
+        _ => Retry::Stay,
     }
 }
 
@@ -937,6 +962,10 @@ impl App {
             "menu" => self.menu(event_loop),
             "extensiones" => self.extension_menu(),
             "tienda" => self.download_extension(),
+            #[cfg(feature = "pruebas")]
+            "prueba-abre" => drop(self.open_from(None, typed, false, message["privada"] == true, None)),
+            #[cfg(feature = "pruebas")]
+            "prueba-borrar" => self.clear_data(),
             _ => {},
         }
     }
@@ -1010,6 +1039,21 @@ impl App {
             Some(3) => system::open_default_apps(),
             Some(5) => self.quit(event_loop),
             _ => {},
+        }
+    }
+
+    fn ask_plain(&mut self, id: TabId, url: &Url) {
+        let question = format!(
+            "«{}» no responde con una conexión cifrada (HTTPS).\n\n¿Abrirlo sin cifrar? Otras personas de tu red \
+             podrían ver y cambiar lo que envíes y recibas. No escribas contraseñas ni datos de pago.",
+            url.host_str().unwrap_or_default(),
+        );
+        if system::confirm(self.hwnd(), &question)
+            // La pregunta deja pasar eventos: la pestaña puede estar ya en otro sitio.
+            && let Some(tab) = self.tab(id).filter(|t| t.url == url.as_str())
+            && let Some(view) = &tab.view
+        {
+            view.navigate(&url.as_str().replacen("https", "http", 1));
         }
     }
 
@@ -1628,6 +1672,7 @@ impl App {
             Msg::Loaded(id, result) => {
                 let engine = self.engine();
                 let shared = self.shared.clone();
+                let mut plain = None;
                 if let Some(tab) = self.tab(id) {
                     tab.url = tab.state.url.borrow().clone();
                     let guess = tab.guess.clone().map(|g| (parse_address(&engine, &g), g));
@@ -1636,10 +1681,10 @@ impl App {
                         && url.as_str() == tab.url
                     {
                         tab.guess = None;
-                        if *error == COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED {
-                            return view.navigate(search_url(&engine, &typed).as_str());
-                        } else if *error != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-                            return view.navigate(&url.as_str().replacen("https", "http", 1));
+                        match after_failure(*error) {
+                            Retry::Search => return view.navigate(search_url(&engine, &typed).as_str()),
+                            Retry::AskPlain => plain = Some(url),
+                            Retry::Stay => {},
                         }
                     }
                     tab.loading = false;
@@ -1654,6 +1699,9 @@ impl App {
                             }
                         }
                     }
+                }
+                if let Some(url) = plain {
+                    self.ask_plain(id, &url);
                 }
             },
             Msg::HideAds(id) => {
@@ -1939,6 +1987,7 @@ mod tests {
             ("example.com", "https://example.com/"),
             ("http://a.b/c", "http://a.b/c"),
             ("localhost:3000", "http://localhost:3000/"),
+            ("localhost.otro.com", "https://localhost.otro.com/"),
             ("about:blank", "about:blank"),
             ("192.168.1.1/admin", "http://192.168.1.1/admin"),
             ("1.1.1.1", "https://1.1.1.1/"),
@@ -1949,6 +1998,16 @@ mod tests {
         ] {
             assert_eq!(parse_address(settings::DEFAULT_SEARCH, input).as_str(), expected);
         }
+    }
+
+    #[test]
+    fn a_bad_certificate_never_leads_to_plain_http() {
+        for status in 0..=18 {
+            let error = COREWEBVIEW2_WEB_ERROR_STATUS(status);
+            let asks = matches!(status, 6 | 7 | 9 | 10 | 12); // sin respuesta o conexión cortada
+            assert_eq!(after_failure(error) == Retry::AskPlain, asks, "error {status}");
+        }
+        assert_eq!(after_failure(COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED), Retry::Search);
     }
 
     #[test]

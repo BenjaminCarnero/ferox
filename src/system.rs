@@ -258,11 +258,30 @@ pub fn close_loose_windows(engine: u32) {
     let _ = unsafe { EnumWindows(Some(close), LPARAM(engine as isize)) };
 }
 
+/// En las pruebas no hay quien pulse: anota el aviso y contesta lo que diga `respuesta.txt`.
+#[cfg(feature = "pruebas")]
+fn answer(text: &str) -> bool {
+    use std::io::Write;
+    let dir = crate::shields::data_dir();
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("avisos.txt"));
+    let _ = log.and_then(|mut f| writeln!(f, "{}", text.replace('\n', " ")));
+    std::fs::read_to_string(dir.join("respuesta.txt")).is_ok_and(|t| t.trim() == "si")
+}
+
 pub fn message(window: HWND, text: &str) {
+    #[cfg(feature = "pruebas")]
+    if std::env::var_os("FEROX_PRUEBA").is_some() {
+        answer(text);
+        return;
+    }
     unsafe { MessageBoxW(Some(window), &HSTRING::from(text), w!("FEROX"), MB_OK | MB_ICONINFORMATION) };
 }
 
 pub fn confirm(window: HWND, text: &str) -> bool {
+    #[cfg(feature = "pruebas")]
+    if std::env::var_os("FEROX_PRUEBA").is_some() {
+        return answer(text);
+    }
     let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2;
     unsafe { MessageBoxW(Some(window), &HSTRING::from(text), w!("FEROX"), style) == IDYES }
 }

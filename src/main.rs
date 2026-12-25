@@ -14,6 +14,9 @@ mod volume;
 
 use std::process::{Command, ExitCode};
 
+#[cfg(all(feature = "pruebas", not(debug_assertions)))]
+compile_error!("`pruebas` contesta sola a los avisos: solo vale para compilar sin --release");
+
 use winit::event_loop::EventLoop;
 
 fn update_filters_process() -> Command {
