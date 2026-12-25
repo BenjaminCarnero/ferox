@@ -628,6 +628,7 @@ impl App {
             self.tabs[i].private = false;
             self.tabs[i].url = pages::ORIGIN.to_string();
             self.tabs[i].title.clear();
+            self.tabs[i].icon.clear();
             self.quit(event_loop);
             return;
         }
@@ -646,6 +647,9 @@ impl App {
         }
         if let Some(view) = tab.view {
             let _ = unsafe { view.controller.Close() };
+        }
+        if !self.tabs.iter().any(|t| t.private) {
+            self.shared.unprotected.borrow_mut().private.clear();
         }
         if !tab.private && !tab.url.starts_with(pages::ORIGIN) {
             self.closed.push((tab.url, tab.title));
@@ -832,7 +836,7 @@ impl App {
             "forward": web.is_some_and(|w| flag(|out| unsafe { w.CanGoForward(out) })),
             "starred": self.shared.store.borrow().is_bookmarked(&tab.url),
             "site": host.is_some(),
-            "shields": host.is_some_and(|h| !self.shared.unprotected.borrow().contains(&h)),
+            "shields": host.is_some_and(|h| self.shared.unprotected.borrow().is_shielded(&h, tab.private)),
             "broken": self.shared.shields.is_err(),
             "blocked": tab.state.blocked.get(),
             "maximized": self.window.as_ref().is_some_and(Window::is_maximized),
@@ -952,9 +956,15 @@ impl App {
             "recargar" => self.shortcut(Shortcut::Reload, event_loop),
             "estrella" => self.shortcut(Shortcut::Bookmark, event_loop),
             "escudo" => {
-                if let Some(host) = self.active_tab().and_then(|t| site(&t.url)) {
-                    self.unprotected_file.toggle(&host);
-                    self.shared.unprotected.replace(self.unprotected_file.sites.clone());
+                if let Some((host, private)) = self.active_tab().and_then(|t| Some((site(&t.url)?, t.private))) {
+                    let mut unprotected = self.shared.unprotected.borrow_mut();
+                    if !private {
+                        self.unprotected_file.toggle(&host);
+                        unprotected.saved = self.unprotected_file.sites.clone();
+                    } else if !unprotected.private.remove(&host) {
+                        unprotected.private.insert(host);
+                    }
+                    drop(unprotected);
                     self.shortcut(Shortcut::Reload, event_loop);
                 }
             },
@@ -965,6 +975,15 @@ impl App {
             "prueba-abre" => drop(self.open_from(None, typed, false, message["privada"] == true, None)),
             #[cfg(feature = "pruebas")]
             "prueba-borrar" => self.clear_data(),
+            #[cfg(feature = "pruebas")]
+            "prueba-claves" => {
+                let saves = |v: &View| {
+                    let settings = unsafe { v.web.Settings() }.and_then(|s| s.cast::<ICoreWebView2Settings4>());
+                    settings.is_ok_and(|s| flag(|out| unsafe { s.IsPasswordAutosaveEnabled(out) }))
+                };
+                let list: Vec<(bool, bool)> = self.tabs.iter().filter_map(|t| Some((t.private, saves(t.view.as_ref()?)))).collect();
+                system::message(self.hwnd(), &format!("claves {}", json!(list)));
+            },
             _ => {},
         }
     }
@@ -1009,9 +1028,11 @@ impl App {
             orders.splice(0..0, [(restart.as_str(), Some(Shortcut::Restart)), ("", None)]);
         }
         let mut labels: Vec<&str> = orders.iter().map(|(label, _)| *label).collect();
+        labels.push("Personalizar…\tCtrl+,");
+        // Las privadas ya no se descargan, y apuntar el sitio dejaría rastro.
+        let private = self.active_tab().is_some_and(|t| t.private);
+        labels.extend((!private).then_some(awake));
         labels.extend([
-            "Personalizar…\tCtrl+,",
-            awake,
             "Importar marcadores de Brave",
             "Usar FEROX como navegador predeterminado…",
             "",
@@ -1021,7 +1042,8 @@ impl App {
         if let Some((_, Some(order))) = picked.and_then(|i| orders.get(i)) {
             return self.shortcut(*order, event_loop);
         }
-        match picked.and_then(|i| i.checked_sub(orders.len())) {
+        let last = picked.and_then(|i| i.checked_sub(orders.len()));
+        match last.map(|i| i + usize::from(private && i > 0)) {
             Some(0) => self.show_page(pages::SETTINGS),
             Some(1) => {
                 if let Some(host) = host {
@@ -1296,7 +1318,8 @@ impl App {
     }
 
     fn clear_data(&self) {
-        let Some(view) = self.active_tab().and_then(|t| t.view.as_ref()) else { return };
+        // La barra siempre es del perfil normal, que es del que habla la pregunta.
+        let Some(bar) = &self.bar else { return };
         if !system::confirm(self.hwnd(), "Se cerrarán tus sesiones en las webs y se borrarán cookies, caché y contraseñas guardadas en FEROX. No se puede deshacer. ¿Continuar?") {
             return;
         }
@@ -1307,11 +1330,14 @@ impl App {
             }
             Ok(())
         }));
-        let cleared = view.web.cast::<ICoreWebView2_13>().and_then(|web| unsafe {
-            web.Profile()?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingDataAll(&done)
-        });
-        if let Err(error) = cleared {
-            system::message(window, &format!("No se pudo borrar: {error}"));
+        let private = self.active_tab().filter(|t| t.private).and_then(|t| t.view.as_ref());
+        for view in [bar].into_iter().chain(private) {
+            let cleared = view.web.cast::<ICoreWebView2_13>().and_then(|web| unsafe {
+                web.Profile()?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingDataAll(&done)
+            });
+            if let Err(error) = cleared {
+                system::message(window, &format!("No se pudo borrar: {error}"));
+            }
         }
     }
 
@@ -1428,7 +1454,7 @@ impl App {
         let connected = ready.and_then(|controller| View::new(environment, controller)).and_then(|view| {
             unsafe { view.controller.SetIsVisible(false)? }; // la muestra `layout`
             view.set_mode(shared.settings.borrow()["modo"].as_str().unwrap_or_default());
-            view.connect(id, &shared, &tab.state)?;
+            view.connect(id, &shared, &tab.state, tab.private)?;
             dismiss_popup(&shared, &view.controller)?;
             Ok(view)
         });

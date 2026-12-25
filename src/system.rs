@@ -227,6 +227,12 @@ pub fn set_menu_theme(mode: &str) {
 /// Menú nativo junto al cursor, hacia la izquierda si `left`. Devuelve el índice elegido; un
 /// texto vacío es un separador.
 pub fn menu(window: HWND, items: &[&str], left: bool) -> Option<usize> {
+    #[cfg(feature = "pruebas")]
+    if std::env::var_os("FEROX_PRUEBA").is_some() {
+        answer(&format!("menú {items:?}"));
+        let chosen = std::fs::read_to_string(crate::shields::data_dir().join("elige.txt")).ok()?;
+        return items.iter().position(|item| item.starts_with(&chosen));
+    }
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         for (i, item) in items.iter().enumerate() {

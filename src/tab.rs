@@ -6,9 +6,12 @@ use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
+use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{BOOL, HSTRING, Interface, PWSTR, Result, w};
 use winit::event_loop::EventLoopProxy;
@@ -161,11 +164,24 @@ pub enum Shortcut {
     Zoom(i8),
 }
 
+/// Sitios donde se han desactivado los escudos.
+#[derive(Default)]
+pub struct Unprotected {
+    pub saved: HashSet<String>,
+    /// Donde una pestaña privada los tiene al revés que las demás. Nunca llega al disco.
+    pub private: HashSet<String>,
+}
+
+impl Unprotected {
+    pub fn is_shielded(&self, host: &str, private: bool) -> bool {
+        self.saved.contains(host) == (private && self.private.contains(host))
+    }
+}
+
 /// Lo que comparten todas las páginas.
 pub struct Shared {
     pub shields: std::result::Result<Shields, String>,
-    /// Sitios donde se han desactivado los escudos.
-    pub unprotected: RefCell<HashSet<String>>,
+    pub unprotected: RefCell<Unprotected>,
     pub store: RefCell<Store>,
     /// La personalización, ya comprobada por `settings::clean`.
     pub settings: RefCell<Value>,
@@ -184,7 +200,7 @@ impl Shared {
     ) -> Rc<Self> {
         Rc::new(Self {
             shields,
-            unprotected: RefCell::new(unprotected),
+            unprotected: RefCell::new(Unprotected { saved: unprotected, ..Default::default() }),
             store: RefCell::new(store),
             settings: RefCell::new(crate::settings::load()),
             blocked: Cell::new(0),
@@ -207,14 +223,13 @@ impl Shared {
         self.queue.borrow_mut().pop_front()
     }
 
-    pub fn shields_for(&self, page: &str) -> Option<&Shields> {
-        let page = url::Url::parse(page).ok()?;
-        if !matches!(page.scheme(), "http" | "https") || page.as_str().starts_with(pages::ORIGIN) {
+    pub fn shields_for(&self, page: &PageState) -> Option<&Shields> {
+        let url = url::Url::parse(&page.url.borrow()).ok()?;
+        if !matches!(url.scheme(), "http" | "https") || url.as_str().starts_with(pages::ORIGIN) {
             return None;
         }
-        let host = page.host_str()?;
         let shields = self.shields.as_ref().ok()?;
-        (!self.unprotected.borrow().contains(host)).then_some(shields)
+        self.unprotected.borrow().is_shielded(url.host_str()?, page.private.get()).then_some(shields)
     }
 }
 
@@ -224,6 +239,7 @@ pub struct PageState {
     /// Dirección principal, fijada al empezar a navegar.
     pub url: RefCell<String>,
     pub blocked: Cell<u32>,
+    private: Cell<bool>,
     rules: RefCell<PageRules>,
     scripts: RefCell<Vec<String>>,
     frames: RefCell<HashSet<String>>,
@@ -352,6 +368,22 @@ fn only_if(condition: &str, script: &str) -> String {
     format!("(function() {{ if (!({condition})) return;{script}\n}})()")
 }
 
+/// Un icono más grande que esto no se enseña.
+const ICON_MAX: usize = 256 << 10;
+
+fn read_all(stream: &IStream) -> Option<Vec<u8>> {
+    let (mut data, mut block) = (Vec::new(), [0u8; 4096]);
+    while data.len() < ICON_MAX {
+        let mut count = 0;
+        unsafe { stream.Read(block.as_mut_ptr().cast(), block.len() as u32, Some(&mut count)) }.ok().ok()?;
+        if count == 0 {
+            return Some(data).filter(|d| !d.is_empty());
+        }
+        data.extend_from_slice(&block[..count as usize]);
+    }
+    None
+}
+
 fn execute(web: &ICoreWebView2, script: &str) {
     let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
     let _ = unsafe { web.ExecuteScript(&HSTRING::from(script), &done) };
@@ -464,7 +496,7 @@ pub fn open_in_tabs(shared: &Rc<Shared>, web: &ICoreWebView2) -> Result<()> {
 /// Prepara estilos y scriptlets del documento que empieza. Se registran antes de que llegue la
 /// respuesta de la red, así que van por delante de los scripts de la página.
 fn inject(shared: &Shared, page: &Rc<PageState>, web: &ICoreWebView2, url: &str, main: bool) {
-    let rules = shared.shields_for(&page.url.borrow()).map(|s| s.page_rules(url)).unwrap_or_default();
+    let rules = shared.shields_for(page).map(|s| s.page_rules(url)).unwrap_or_default();
     let store = shared.store.borrow();
     let own = if main { store.hidden_in(url) } else { Vec::new() };
     let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string));
@@ -805,12 +837,12 @@ impl View {
 
     /// Oculta los huecos genéricos que correspondan a las clases e ids nuevos de la página.
     pub fn hide_ads(&self, shared: &Rc<Shared>, page: &Rc<PageState>) {
-        if page.rules.borrow().generichide || shared.shields_for(&page.url.borrow()).is_none() {
+        if page.rules.borrow().generichide || shared.shields_for(page).is_none() {
             return;
         }
         let (shared, page, web) = (shared.clone(), page.clone(), self.web.clone());
         self.eval(COLLECT, move |names| {
-            let Some(shields) = shared.shields_for(&page.url.borrow()) else { return };
+            let Some(shields) = shared.shields_for(&page) else { return };
             let fresh = |kind: usize, mark: char| -> Vec<String> {
                 let mut seen = page.seen.borrow_mut();
                 names[kind]
@@ -834,14 +866,15 @@ impl View {
     }
 
     /// Conecta todos los eventos de una pestaña.
-    pub fn connect(&self, id: TabId, shared: &Rc<Shared>, page: &Rc<PageState>) -> Result<()> {
+    pub fn connect(&self, id: TabId, shared: &Rc<Shared>, page: &Rc<PageState>, private: bool) -> Result<()> {
         let web = &self.web;
+        page.private.set(private);
         let token = &mut 0i64;
         watch_keys(shared, &self.controller, false)?;
         unsafe {
             if let Ok(settings) = web.Settings()?.cast::<ICoreWebView2Settings4>() {
-                settings.SetIsPasswordAutosaveEnabled(true)?;
-                settings.SetIsGeneralAutofillEnabled(true)?;
+                settings.SetIsPasswordAutosaveEnabled(!private)?;
+                settings.SetIsGeneralAutofillEnabled(!private)?;
             }
             let ignore =
                 AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
@@ -939,7 +972,7 @@ impl View {
                     if is_main {
                         return Ok(());
                     }
-                    let Some(shields) = s.shields_for(&top) else { return Ok(()) };
+                    let Some(shields) = s.shields_for(&p) else { return Ok(()) };
                     let method = text(|out| request.Method(out));
                     let verdict = shields.check(&url, &top, resource_kind(context), &method);
                     let (body, status, mime) = match &verdict {
@@ -1170,7 +1203,22 @@ impl View {
                 &FaviconChangedEventHandler::create(Box::new(move |web, _| {
                     if let Some(web) = web {
                         let icon = web.cast::<ICoreWebView2_15>()?;
-                        s.send(Msg::Icon(id, text(|out| icon.FaviconUri(out))));
+                        let url = text(|out| icon.FaviconUri(out));
+                        if !private || url.is_empty() {
+                            s.send(Msg::Icon(id, url));
+                            return Ok(());
+                        }
+                        // La barra es del perfil normal: si la pidiera ella, iría con sus cookies y
+                        // quedaría en su caché. Se le da la imagen que ya bajó la pestaña.
+                        let s = s.clone();
+                        let done = GetFaviconCompletedHandler::create(Box::new(move |result, image| {
+                            let image = result.ok().and(image).and_then(|i| read_all(&i));
+                            s.send(Msg::Icon(id, image.map_or(String::new(), |i| {
+                                format!("data:image/png;base64,{}", BASE64_STANDARD.encode(i))
+                            })));
+                            Ok(())
+                        }));
+                        icon.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done)?;
                     }
                     Ok(())
                 })),
@@ -1216,6 +1264,16 @@ mod tests {
             "httpOnly": true, "secure": true, "sameSite": "Lax", "url": "https://a.test/x"}));
         let shared = lasting(&cookie(".a.test", true), 0).unwrap();
         assert_eq!((&shared["domain"], &shared["url"]), (&json!(".a.test"), &json!("https://a.test/x")));
+    }
+
+    #[test]
+    fn private_tabs_keep_their_own_exceptions() {
+        let set = |host: &str| HashSet::from([host.to_string()]);
+        let sites = Unprotected { saved: set("sin.test"), private: set("a.test") };
+        assert!(sites.is_shielded("a.test", false) && !sites.is_shielded("a.test", true));
+        assert!(!sites.is_shielded("sin.test", false) && !sites.is_shielded("sin.test", true));
+        let back = Unprotected { saved: set("sin.test"), private: set("sin.test") };
+        assert!(!back.is_shielded("sin.test", false) && back.is_shielded("sin.test", true));
     }
 
     #[test]

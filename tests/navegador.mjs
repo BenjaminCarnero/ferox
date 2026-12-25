@@ -167,6 +167,61 @@ const ataques = {
     await f.cierra();
     await f.tira();
   },
+
+  async privado() {
+    const web = await servidor(), f = new Ferox(), sitio = `http://sitio.localhost:${web.puerto}/`;
+    const escudo = () => f.evalua(f.barra, `document.querySelector('#escudo').className`);
+    const privada = async n => { await f.pide('prueba-abre', {texto: sitio + n, privada: true}); await f.pagina(n); await espera(1500) };
+    await f.abre();
+    await f.pide('prueba-abre', {texto: sitio + 'normal'});
+    const normal = await f.pagina('/normal');
+    const galletas = async () => (await orden(normal, 'Network.getAllCookies')).cookies.map(c => c.name);
+    await espera(1000);
+    await privada('secreto-xyz');
+    const iconos = web.visto.filter(v => v.url.includes('icono-secreto'));
+    comprueba('nadie pide el icono privado con las cookies normales', iconos.length && !iconos.some(v => v.cookie.includes('normal')), iconos);
+    const icono = await hasta(() => f.evalua(f.barra, `document.querySelector('.p.activa img')?.src.slice(0,22)`), 3000);
+    comprueba('aun así se ve en la barra', icono === 'data:image/png;base64,', icono);
+    await f.pide('prueba-claves');
+    const claves = await hasta(() => f.lee('avisos.txt')?.match(/claves (.*)/)?.[1]);
+    comprueba('solo las normales ofrecen guardar contraseñas', JSON.parse(claves).every(([p, g]) => p !== g), claves);
+
+    comprueba('la privada empieza con escudos', await escudo() === '', await escudo());
+    await f.pide('escudo');
+    comprueba('se pueden quitar en privado', await hasta(async () => await escudo() === 'no', 3000));
+    comprueba('sin apuntar el sitio en el disco', !f.lee('sin-escudos.txt'), f.lee('sin-escudos.txt'));
+    await f.pide('menu');
+    comprueba('ni ofrecer «siempre activo»', await hasta(() => f.lee('avisos.txt')?.includes('menú')) && !/siempre activo/.test(f.lee('avisos.txt')), f.lee('avisos.txt'));
+    f.escribe('elige.txt', 'Personalizar');
+    await f.pide('menu');
+    comprueba('el resto del menú hace lo suyo', !!await f.pagina('ajustes'));
+    await f.pide('cerrar', {id: await f.evalua(f.barra, 'activa')});
+
+    await f.pide('prueba-abre', {texto: sitio + 'normal2'});
+    await f.pagina('/normal2');
+    await espera(500);
+    comprueba('las pestañas normales conservan los escudos', await escudo() === '', await escudo());
+    await f.pide('escudo');
+    comprueba('en una normal sí se recuerda', await hasta(() => f.lee('sin-escudos.txt') === 'sitio.localhost', 3000), f.lee('sin-escudos.txt'));
+
+    comprueba('hay sesión en el perfil normal', (await galletas()).includes('perfil'), await galletas());
+    await privada('secreto-xyz2');
+    f.escribe('respuesta.txt', 'si');
+    await f.pide('prueba-borrar');
+    comprueba('borrar desde una privada borra el perfil normal', await hasta(async () => !(await galletas()).length), await galletas());
+
+    await f.mata();
+    comprueba('sin rastro en el disco tras cerrarse de golpe', !f.busca('secreto-xyz').length, f.busca('secreto-xyz'));
+    // Y al revés: la última pestaña que queda es la privada, y se cierra FEROX con ella.
+    await f.abre();
+    await privada('secreto-xyz3');
+    for (const id of await f.evalua(f.barra, '[...vistas.keys()].filter(i => i !== activa)')) await f.pide('cerrar', {id});
+    await espera(500);
+    await f.pide('cerrar', {id: await f.evalua(f.barra, 'activa')});
+    await f.fin;
+    comprueba('sin rastro al cerrar la última privada', !f.busca('secreto-xyz').length && !f.lee('sesion.json').includes('data:image'), [f.busca('secreto-xyz'), f.lee('sesion.json')]);
+    await f.tira();
+  },
 };
 
 const nombres = elegidas.length ? elegidas : Object.keys(ataques);
