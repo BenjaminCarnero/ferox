@@ -1,6 +1,7 @@
 //! Escudos: el motor `adblock` de Brave con las listas que Brave activa por defecto en escritorio.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -218,7 +219,11 @@ fn with_ublock(downloaded: &str) -> serde_json::Result<String> {
 /// Escribe y renombra, para que un corte a medias no deje un fichero corrupto.
 pub fn replace(path: &Path, data: &[u8]) -> Result<(), String> {
     let new = path.with_extension("new");
-    fs::write(&new, data).and_then(|_| fs::rename(&new, path)).map_err(|e| e.to_string())
+    let written = fs::File::create(&new).and_then(|mut file| {
+        file.write_all(data)?;
+        file.sync_all() // si no, tras un corte de luz el nombre nuevo puede apuntar a ceros
+    });
+    written.and_then(|_| fs::rename(&new, path)).map_err(|e| e.to_string())
 }
 
 /// Resuelve los bloques `!#if` de las listas de uBlock, que el motor de Brave no interpreta.

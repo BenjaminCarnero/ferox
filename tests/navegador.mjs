@@ -135,6 +135,38 @@ const ataques = {
     await f.cierra();
     await f.tira();
   },
+
+  async datos() {
+    const web = await servidor(), f = new Ferox(), json = n => { try { return JSON.parse(f.lee(n)) } catch { return null } };
+    const visita = async n => { await f.pide('ir', {texto: `http://sitio.localhost:${web.puerto}/${n}`}); await f.pagina(n); await espera(800) };
+    // Como lo dejó una versión sin copias: el primer arranque ya las hace.
+    f.escribe('marcadores.json', '[["https://uno.test/","Uno"],["https://dos.test/","Dos"]]');
+    await f.abre();
+    await visita('tres');
+    await f.pide('estrella');
+    await espera(500);
+    comprueba('un marcador nuevo se guarda con los demás', json('marcadores.json')?.length === 3, f.lee('marcadores.json'));
+    await hasta(() => f.lee('sesion.json')?.includes('/tres')); // se guarda cada cinco segundos
+    await f.mata(); // sin despedirse, como en un corte de luz
+
+    const roto = f.lee('marcadores.json').slice(0, 40);
+    f.escribe('marcadores.json', roto);
+    f.escribe('sesion.json', '');
+    f.escribe('historial.jsonl', Buffer.concat([Buffer.from([0xff, 0xfe, 10]), Buffer.from(f.lee('historial.jsonl')), Buffer.from('{"t":1,')]));
+    await f.abre();
+    comprueba('los marcadores dañados se recuperan todos', json('marcadores.json')?.length === 3, f.lee('marcadores.json'));
+    const apartado = fs.readdirSync(f.datos).find(n => n.startsWith('marcadores-danado'));
+    comprueba('el fichero dañado se conserva', apartado && f.lee(apartado) === roto, apartado);
+    comprueba('se avisa', f.lee('avisos.txt')?.includes('marcadores.json'), f.lee('avisos.txt'));
+    comprueba('la sesión dañada también vuelve', !!await f.pagina('/tres'), json('sesion.json'));
+    await visita('cuatro');
+    await f.pide('estrella');
+    await espera(500);
+    comprueba('guardar después no pierde ninguno', json('marcadores.json')?.length === 4, f.lee('marcadores.json'));
+    comprueba('el historial sigue tras una línea rota', /tres/.test(f.lee('historial.jsonl')) && json('sesion.json') && /\n\{[^\n]*cuatro/.test(f.lee('historial.jsonl')), f.lee('historial.jsonl'));
+    await f.cierra();
+    await f.tira();
+  },
 };
 
 const nombres = elegidas.length ? elegidas : Object.keys(ataques);

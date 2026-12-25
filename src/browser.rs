@@ -20,8 +20,8 @@ use winit::platform::windows::IconExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Theme, Window, WindowId};
 
-use crate::{extensions, pages, settings, volume};
-use crate::shields::{Shields, data_dir, replace};
+use crate::{disk, extensions, pages, settings, volume};
+use crate::shields::{Shields, data_dir};
 use crate::store::{Store, load_session, save_session};
 use crate::system;
 use crate::tab::{Msg, NewWindow, PageState, Place, Shared, Shortcut, TabId, View, Wake, dismiss_popup, flag, open_in_tabs, processes, set_canvas, text,
@@ -135,7 +135,8 @@ struct SiteList {
 
 impl SiteList {
     fn load(name: &'static str) -> Self {
-        let text = std::fs::read_to_string(data_dir().join(name)).unwrap_or_default();
+        let data = disk::read(&data_dir().join(name)).unwrap_or_default();
+        let text = String::from_utf8_lossy(&data);
         Self { name, sites: text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect() }
     }
 
@@ -145,9 +146,7 @@ impl SiteList {
         }
         let mut lines: Vec<&str> = self.sites.iter().map(String::as_str).collect();
         lines.sort_unstable();
-        if let Err(error) = replace(&data_dir().join(self.name), lines.join("\n").as_bytes()) {
-            eprintln!("No se guardó {}: {error}", self.name);
-        }
+        disk::write(&data_dir().join(self.name), lines.join("\n").as_bytes());
     }
 }
 
@@ -1852,6 +1851,9 @@ impl App {
             self.handle(msg, event_loop);
         }
         self.refresh_bar();
+        if self.bar_ready && self.quitting.is_none() {
+            disk::notices().iter().for_each(|notice| system::message(self.hwnd(), notice));
+        }
     }
 }
 

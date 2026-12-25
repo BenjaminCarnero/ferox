@@ -2,6 +2,7 @@
 //! FEROX: navegador ligero con el bloqueador de Brave sobre el WebView2 de Windows.
 
 mod browser;
+mod disk;
 mod extensions;
 mod pages;
 mod settings;
