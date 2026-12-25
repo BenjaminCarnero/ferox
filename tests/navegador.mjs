@@ -414,6 +414,6 @@ const ataques = {
 };
 
 const nombres = elegidas.length ? elegidas : Object.keys(ataques);
-for (const n of nombres) { console.log(`\n# ${n}`); await ataques[n]() }
+for (const n of nombres) { console.log(`\n# ${n}`); await ataques[n]().catch(e => comprueba('termina', false, e.stack)) }
 console.log(fallos ? `\n${fallos} fallos` : '\nTodo bien');
 process.exit(fallos ? 1 : 0);
