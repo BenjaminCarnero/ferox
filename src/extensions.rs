@@ -17,7 +17,7 @@ use url::Url;
 use windows::core::{HSTRING, Interface, Result};
 
 use crate::log;
-use crate::shields::{curl, data_dir, quiet, windows_program};
+use crate::shields::{curl, data_dir, quiet, replace, windows_program};
 use crate::system::sha256;
 use crate::tab::{Msg, Shared, text};
 
@@ -96,7 +96,6 @@ fn powers(manifest: &Value) -> Vec<String> {
     }
     let known = [
         ("cookies", "Usar tus sesiones iniciadas (cookies)"),
-        ("debugger", "Controlar tus pestañas"),
         ("tabCapture", "Capturar el sonido y la imagen de las pestañas sin preguntar"),
         ("proxy", "Desviar toda tu conexión"),
         ("nativeMessaging", "Hablar con otros programas del equipo"),
@@ -115,7 +114,7 @@ fn asks(dir: &Path) -> BTreeSet<String> {
         .flat_map(|script| strings(&script["matches"]))
         .chain(strings(&manifest["permissions"]))
         .chain(strings(&manifest["host_permissions"]))
-        .filter(|p| *p != "background") // se quita al ponerla
+        .filter(|p| !DENIED.contains(p))
         .map(str::to_string)
         .collect()
 }
@@ -141,6 +140,7 @@ fn describe(id: &str, dir: &Path) -> Option<Value> {
         "permisos": powers(&manifest),
         "aviso": WARNINGS.iter().find(|(known, _)| *known == id).map(|(_, why)| why),
         "captura": strings(&manifest["permissions"]).any(|p| p == "tabCapture"),
+        "depura": strings(&manifest["permissions"]).any(|p| p == "debugger"),
     }))
 }
 
@@ -166,6 +166,16 @@ pub fn prepare() -> Vec<Value> {
             log::error(&format!("No se actualizó la extensión {id}: {error}"));
         }
         let _ = fs::remove_dir_all(&dir); // también las que se bajaron y no se llegaron a aceptar
+    }
+    // Las que puso una versión anterior de FEROX, que quitaba menos permisos.
+    for (id, dir) in entries(&folder()).filter(|(id, _)| is_id(id)) {
+        let path = dir.join("manifest.json");
+        let Some(old) = read_json(&path) else { continue };
+        let mut new = old.clone();
+        adapt(&mut new);
+        if new != old && let Err(error) = replace(&path, new.to_string().as_bytes()) {
+            log::error(&format!("No se pudieron quitar permisos a la extensión {id}: {error}"));
+        }
     }
     installed()
 }
@@ -235,11 +245,19 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Adapta el manifiesto a FEROX. Sin `background`, que mantiene vivo el motor al cerrar la ventana.
+/// Permisos que FEROX no da. `background` mantiene vivo el motor al cerrar la ventana. Con `debugger`
+/// una extensión se engancha a una pestaña antes de que cargue y llega a las páginas propias.
+/// shortcut: deja sin su función a las que depuran, devolverlo si las páginas propias pasan a un
+/// perfil sin extensiones.
+const DENIED: [&str; 2] = ["background", "debugger"];
+
+/// Adapta el manifiesto a FEROX.
 fn adapt(manifest: &mut Value) {
-    // `get_mut`: indexar crearía un campo nulo, y el motor rechaza la extensión.
-    if let Some(asked) = manifest.get_mut("permissions").and_then(Value::as_array_mut) {
-        asked.retain(|p| p != "background");
+    for list in ["permissions", "optional_permissions"] {
+        // `get_mut`: indexar crearía un campo nulo, y el motor rechaza la extensión.
+        if let Some(asked) = manifest.get_mut(list).and_then(Value::as_array_mut) {
+            asked.retain(|p| !p.as_str().is_some_and(|p| DENIED.contains(&p)));
+        }
     }
 }
 
@@ -337,7 +355,8 @@ pub fn question(id: &str) -> Option<String> {
     let powers = if powers.is_empty() { "No pide permisos especiales.".into() } else { format!("Podrá:\n{}", powers.join("\n")) };
     let warning = found["aviso"].as_str().map_or(String::new(), |w| format!("CUIDADO: {w}\n\n"));
     let later = if found["captura"] == true { "\n\nNo podrá captar el sonido: solo puede hacerlo el control de volumen que FEROX ya lleva." } else { "" };
-    Some(format!("¿{what} «{}» en FEROX?\n\n{warning}{powers}{later}", found["nombre"].as_str()?))
+    let limited = if found["depura"] == true { "\n\nPide depurar las pestañas y FEROX no lo permite: puede que no funcione del todo." } else { "" };
+    Some(format!("¿{what} «{}» en FEROX?\n\n{warning}{powers}{later}{limited}", found["nombre"].as_str()?))
 }
 
 /// Campos de un mensaje protobuf cuyos valores son todos bloques de bytes, como la cabecera CRX.
@@ -517,7 +536,7 @@ mod tests {
         fs::create_dir_all(from.join("_metadata")).unwrap();
         fs::create_dir_all(from.join("_locales/en")).unwrap();
         fs::write(from.join("_locales/en/messages.json"), r#"{"Nombre":{"message":"Prueba"}}"#).unwrap();
-        let manifest = r#"{"name":"__MSG_nombre__","version":"1.0","default_locale":"en","permissions":["cookies","background"],
+        let manifest = r#"{"name":"__MSG_nombre__","version":"1.0","default_locale":"en","permissions":["cookies","background","debugger"],"optional_permissions":["tabs","debugger"],
             "action":{"default_popup":"p.html"},"content_scripts":[{"matches":["*://*.twitch.tv/*"],"js":["a.js"]}]}"#;
         fs::write(from.join("manifest.json"), format!("\u{feff}{manifest}")).unwrap();
         install(&from, &to).unwrap();
@@ -533,6 +552,7 @@ mod tests {
         adapt(&mut plain);
         assert_eq!(plain, json!({"name": "a"}));
         assert_eq!(copied["permissions"], json!(["cookies"]));
+        assert_eq!(copied["optional_permissions"], json!(["tabs"]));
         assert_eq!(copied["content_scripts"], json!([{"matches": ["*://*.twitch.tv/*"], "js": ["a.js"]}]));
     }
 

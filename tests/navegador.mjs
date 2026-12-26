@@ -3,6 +3,7 @@
 //   node tests/navegador.mjs target/debug/ferox.exe [https] [datos] [privado] [extensiones] [volumen] [actualiza] [programas] [registro]
 // Usa los filtros ya bajados por el FEROX instalado, que solo lee.
 import {spawn, spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -257,10 +258,11 @@ const ataques = {
     const ajustes = await f.pagina('ferox://interno/ajustes');
     comprueba('la página de ajustes funciona', await hasta(() => f.evalua(ajustes, `!document.querySelector('#ajustes').hidden`)));
     const entro = via => web.informe.some(i => i.entra && i.via === via && i.url.includes('/normal'));
-    await hasta(() => web.informe.some(i => i.via === 'secuestro') && ['declarado', 'inyectado', 'depurador'].every(entro), 20000);
+    await hasta(() => web.informe.some(i => i.via === 'secuestro') && ['declarado', 'inyectado'].every(entro) && web.informe.some(i => i.via === 'depurador'), 20000);
     await espera(2000);
     const entradas = web.informe.filter(i => i.entra && i.via !== 'secuestro'), propias = i => !i.url.startsWith('http');
-    comprueba('la extensión funciona en las webs', ['declarado', 'inyectado', 'depurador'].every(entro), web.informe);
+    comprueba('la extensión funciona en las webs', ['declarado', 'inyectado'].every(entro), web.informe);
+    comprueba('pero no puede depurar ninguna pestaña', !entradas.some(i => i.via === 'depurador') && !f.lee(`extensiones/${id}/manifest.json`).includes('debugger'), entradas);
     comprueba('no entra en las páginas propias ni en la barra', !entradas.some(propias), entradas.filter(propias));
     comprueba('y lo ha intentado', ['historial', 'ajustes', 'barra'].every(p => web.informe.some(i => i.entra === false && i.url.includes(p))), web.informe);
     comprueba('no cambia los ajustes', !f.lee('ajustes.json')?.includes('#010203'), f.lee('ajustes.json'));
@@ -332,18 +334,23 @@ const ataques = {
   /** De la versión instalada a esta, con un perfil temporal. Se arranca una copia: la instalada se actualizaría sola. */
   async actualiza() {
     const web = await servidor(), f = new Ferox(), sitio = `http://sitio.localhost:${web.puerto}/`;
-    const antes = f.fichero('antes.exe'), id = 'abcdefghijklmnopabcdefghijklmnop';
+    const antes = f.fichero('antes.exe'), clave = Buffer.from('clave de prueba');
+    // Con el identificador que sale de su clave, como las de la tienda: el motor la recuerda de un arranque a otro.
+    const id = [...createHash('sha256').update(clave).digest('hex').slice(0, 32)].map(c => String.fromCharCode(97 + parseInt(c, 16))).join('');
     fs.copyFileSync(path.join(process.env.LOCALAPPDATA, 'Programs', 'Ferox', 'ferox.exe'), antes);
     f.escribe('ajustes.json', JSON.stringify({acento: '#0a0b0c', buscador: 'https://buscador.test/?q='}));
-    f.escribe(`extensiones/${id}/manifest.json`, JSON.stringify({manifest_version: 3, name: 'Mía', version: '1',
-      content_scripts: [{matches: ['<all_urls>'], js: ['c.js'], exclude_matches: ['https://ferox.internal/*']}]}));
-    f.escribe(`extensiones/${id}/c.js`, `document.documentElement.dataset.mia = 'si'`);
+    f.escribe(`extensiones/${id}/manifest.json`, JSON.stringify({manifest_version: 3, name: 'Mía', version: '1', key: clave.toString('base64'),
+      permissions: ['debugger'], background: {service_worker: 's.js'}, content_scripts: [{matches: ['<all_urls>'], js: ['c.js'], exclude_matches: ['https://ferox.internal/*']}]}));
+    f.escribe(`extensiones/${id}/c.js`, `document.documentElement.dataset.mia = 'si'; chrome.runtime.sendMessage(0, r => document.documentElement.dataset.depura = r)`);
+    f.escribe(`extensiones/${id}/s.js`, `chrome.runtime.onMessage.addListener((m, de, responde) => responde(chrome.debugger ? 'depura' : 'no'))`);
+    const depura = p => hasta(() => f.evalua(p, 'document.documentElement.dataset.depura'));
     const datosWeb = p => f.evalua(p, `[localStorage.dato, document.cookie, document.documentElement.dataset.mia].join()`);
     await f.abre(antes);
     await f.pide('ir', {texto: sitio + 'normal'});
     const vieja = await f.pagina('/normal');
     await espera(1500);
     await f.evalua(vieja, `localStorage.dato = 'guardado'`);
+    comprueba('antes la extensión podía depurar', await depura(vieja) === 'depura', await depura(vieja));
     await f.pide('estrella');
     await f.pide('escudo');
     await f.pide('nueva');
@@ -363,6 +370,7 @@ const ataques = {
     const nueva = await f.pagina('/normal');
     await espera(1500);
     comprueba('la web conserva sesión y datos, y la extensión funciona', await datosWeb(nueva) === 'guardado,perfil=normal,si', await datosWeb(nueva));
+    comprueba('ahora ya no puede depurar', await depura(nueva) === 'no', await depura(nueva));
     comprueba('sin ningún aviso', !f.lee('avisos.txt'), f.lee('avisos.txt'));
     await f.cierra();
     await f.tira();

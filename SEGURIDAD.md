@@ -42,6 +42,7 @@ Quién puede hacer qué:
 | Barra | no | sí | sí |
 
 - Las páginas propias y la barra viven en `ferox://interno/`. Los permisos de las extensiones no cubren ese esquema.
+- Ninguna extensión recibe el permiso de depuración (`debugger`), tampoco las que ya estaban puestas: con él podían engancharse a una pestaña antes de que cargara y ejecutar código en una página propia. Las que lo necesitan no funcionan del todo, y se avisa al ponerlas.
 - La vista de la barra no puede ir a otra dirección, y FEROX comprueba de dónde viene cada orden.
 - Poner una extensión se pregunta siempre con un aviso de Windows, que ninguna página puede contestar.
 - Una extensión con permiso para todas las webs lee lo que se escribe en ellas. Eso no lo evita FEROX: lo dice al ponerla.
