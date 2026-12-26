@@ -246,7 +246,7 @@ fn should_discard(idle_minutes: f64, can_go_back: bool, memory_load: u32) -> boo
 impl App {
     pub fn new(
         proxy: EventLoopProxy<Wake>,
-        shields: std::result::Result<Shields, String>,
+        shields: Option<Shields>,
         urls: Vec<String>,
     ) -> Self {
         let unprotected_file = SiteList::load("sin-escudos.txt");
@@ -445,12 +445,16 @@ impl App {
         if self.environment.is_none() {
             return;
         }
+        let preparing = self.shared.shields.get().is_none();
         let Some(tab) = self.tab(id) else { return };
         if tab.view.is_some() || tab.creating {
             return;
         }
-        tab.creating = true;
         tab.loading = true;
+        if preparing && site(&tab.url).is_some() {
+            return; // la abre `Wake::Filters`
+        }
+        tab.creating = true;
         let private = tab.private;
         self.create_controller(private, move |ready| Msg::Ready(id, ready));
     }
@@ -827,7 +831,7 @@ impl App {
                 "title": name(t),
                 "icon": t.icon,
                 "loading": t.loading,
-                "asleep": t.view.is_none() && !t.creating,
+                "asleep": t.view.is_none() && !t.loading,
                 "audio": t.view.as_ref().is_some_and(View::is_playing),
                 "muted": t.view.as_ref().is_some_and(View::is_muted),
                 "private": t.private,
@@ -842,7 +846,8 @@ impl App {
             "starred": self.shared.store.borrow().is_bookmarked(&tab.url),
             "site": host.is_some(),
             "shields": host.is_some_and(|h| self.shared.unprotected.borrow().is_shielded(&h, tab.private)),
-            "broken": self.shared.shields.is_err(),
+            "broken": self.shared.shields.get().is_some_and(|s| s.is_err()),
+            "preparing": self.shared.shields.get().is_none(),
             "blocked": tab.state.blocked.get(),
             "maximized": self.window.as_ref().is_some_and(Window::is_maximized),
             "extensiones": !self.extensions.is_empty(),
@@ -1680,9 +1685,16 @@ impl App {
                     tab.url = url;
                 }
             },
+            Msg::Held(id, url) => {
+                self.discard(id);
+                if let Some(tab) = self.tab(id) {
+                    tab.url = url;
+                }
+                self.wake(id);
+            },
             Msg::Address(id) => {
                 let shared = self.shared.clone();
-                if let Some(tab) = self.tab(id) {
+                if let Some(tab) = self.tab(id).filter(|t| t.view.is_some()) {
                     let before = std::mem::replace(&mut tab.url, tab.state.url.borrow().clone());
                     // Webs que cambian de página sin cargar otra: lo oculto puede ser distinto.
                     let store = shared.store.borrow();
@@ -1714,7 +1726,8 @@ impl App {
                 let engine = self.engine();
                 let shared = self.shared.clone();
                 let mut plain = None;
-                if let Some(tab) = self.tab(id) {
+                // Sin vista es lo que queda de una página ya descargada.
+                if let Some(tab) = self.tab(id).filter(|t| t.view.is_some()) {
                     tab.url = tab.state.url.borrow().clone();
                     let guess = tab.guess.clone().map(|g| (parse_address(&engine, &g), g));
                     // Solo si lo que falla es eso, y no una descarga o la página de antes.
@@ -1949,6 +1962,12 @@ impl ApplicationHandler<Wake> for App {
             },
             Wake::Downloaded(id, result) if self.quitting.is_none() => self.on_downloaded(&id, result),
             Wake::Updated(version) => self.updated = Some(version),
+            Wake::Filters if self.quitting.is_none() => {
+                let _ = self.shared.shields.set(Shields::load());
+                let held: Vec<TabId> = self.tabs.iter().filter(|t| t.loading).map(|t| t.id).collect();
+                held.into_iter().for_each(|id| self.wake(id));
+            },
+            Wake::Filters => {},
             Wake::Downloaded(..) => {}, // `prepare` la borra al volver a abrir
         }
         self.drain(event_loop);

@@ -1,6 +1,6 @@
 // Ataques contra un FEROX de verdad, con un perfil temporal y en un escritorio que no se ve.
 //   cargo build --features pruebas
-//   node tests/navegador.mjs target/debug/ferox.exe [https] [datos] [privado] [extensiones] [volumen] [actualiza] [programas] [registro]
+//   node tests/navegador.mjs target/debug/ferox.exe [https] [datos] [privado] [extensiones] [volumen] [actualiza] [programas] [registro] [primera]
 // Usa los filtros ya bajados por el FEROX instalado, que solo lee.
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -41,9 +41,10 @@ async function servidor(cortaTls = false) {
     r.setHeader('content-type', 'text/html');
     if (nombre === 'normal') r.setHeader('set-cookie', 'perfil=normal; Max-Age=9999; Path=/');
     if (nombre.startsWith('secreto')) r.setHeader('set-cookie', 'oculta=si; Max-Age=9999; Path=/');
+    const anuncio = nombre === 'anuncio' ? '<script src="https://securepubads.g.doubleclick.net/tag/js/gpt.js"></script>' : '';
     // La barra atacada se convierte en esta página, que intenta darle órdenes a FEROX.
     const ordena = nombre === 'ordena' ? `<script>chrome.webview.postMessage({c:'prueba-abre',texto:'http://'+location.host+'/colada'})</script>` : '';
-    r.end(`<!doctype html><title>${nombre}</title><link rel=icon href="/icono-${nombre}.png">hola${ordena}`);
+    r.end(`<!doctype html><title>${nombre}</title><link rel=icon href="/icono-${nombre}.png">hola${ordena}${anuncio}`);
   };
   const claro = http.createServer(atiende), cifrado = https.createServer({key: cert, cert}, atiende);
   const puerta = net.createServer(s => {
@@ -76,8 +77,11 @@ const orden = (destino, method, params = {}) => new Promise((ok, mal) => {
 });
 
 class Ferox {
-  constructor() {
+  constructor(filtros = true) {
     this.datos = fs.mkdtempSync(path.join(os.tmpdir(), 'ferox-prueba-'));
+    if (filtros) this.ponFiltros();
+  }
+  ponFiltros() {
     const mio = path.join(process.env.LOCALAPPDATA, 'Ferox');
     for (const f of ['engine.dat', 'engine-propio.dat', 'resources.json']) fs.copyFileSync(path.join(mio, f), this.fichero(f));
   }
@@ -87,7 +91,7 @@ class Ferox {
   async abre(programa = exe) {
     this.puerto = await puertoLibre();
     const depura = `--remote-debugging-port=${this.puerto}`;
-    const env = {...process.env, FEROX_DATA: this.datos, FEROX_PRUEBA: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: depura};
+    const env = {...process.env, FEROX_DATA: this.datos, FEROX_PRUEBA: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: depura, ...this.env};
     // En GitHub todo corre como administrador, y entonces WebView2 no mira la variable: solo HKLM.
     if (process.env.GITHUB_ACTIONS) spawnSync('reg', ['add', 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments', '/v', '*', '/d', depura, '/f'], {stdio: ['ignore', 'ignore', 'inherit']});
     const guion = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(aqui, 'oculto.ps1'), path.resolve(programa), '50'];
@@ -331,13 +335,15 @@ const ataques = {
     await f.tira();
   },
 
-  /** De la versión instalada a esta, con un perfil temporal. Se arranca una copia: la instalada se actualizaría sola. */
+  /** De la 0.5.0 publicada a esta, con un perfil temporal. Se baja una vez y se guarda. */
   async actualiza() {
     const web = await servidor(), f = new Ferox(), sitio = `http://sitio.localhost:${web.puerto}/`;
-    const antes = f.fichero('antes.exe'), clave = Buffer.from('clave de prueba');
+    const antes = path.join(os.tmpdir(), 'ferox-0.5.0.exe'), clave = Buffer.from('clave de prueba');
     // Con el identificador que sale de su clave, como las de la tienda: el motor la recuerda de un arranque a otro.
     const id = [...createHash('sha256').update(clave).digest('hex').slice(0, 32)].map(c => String.fromCharCode(97 + parseInt(c, 16))).join('');
-    fs.copyFileSync(path.join(process.env.LOCALAPPDATA, 'Programs', 'Ferox', 'ferox.exe'), antes);
+    const buena = () => fs.existsSync(antes) && createHash('sha256').update(fs.readFileSync(antes)).digest('hex') === 'd05d332d0244b9879fa09acc248f83b69cf8dd8e18e16d279c1a213254b28cff';
+    if (!buena()) fs.writeFileSync(antes, Buffer.from(await (await fetch('https://github.com/BenjaminCarnero/ferox/releases/download/v0.5.0/ferox.exe')).arrayBuffer()));
+    if (!buena()) throw Error('la 0.5.0 bajada no es la publicada');
     f.escribe('ajustes.json', JSON.stringify({acento: '#0a0b0c', buscador: 'https://buscador.test/?q='}));
     f.escribe(`extensiones/${id}/manifest.json`, JSON.stringify({manifest_version: 3, name: 'Mía', version: '1', key: clave.toString('base64'),
       permissions: ['debugger'], background: {service_worker: 's.js'}, content_scripts: [{matches: ['<all_urls>'], js: ['c.js'], exclude_matches: ['https://ferox.internal/*']}]}));
@@ -386,6 +392,71 @@ const ataques = {
     const {stderr} = spawnSync(copia, ['--update-filters'], {env: sinRed, encoding: 'utf8', windowsHide: true, timeout: 60000});
     comprueba('no ejecuta el curl.exe que hay en su carpeta', stderr.includes('no se pudo bajar'), stderr);
     await f.tira();
+  },
+
+  /** Primer arranque, sin filtros. Un intermediario retiene su descarga hasta que se le dice. */
+  async primera() {
+    const web = await servidor(), sitio = `http://sitio.localhost:${web.puerto}/`;
+    const intermediario = async () => {
+      const retenidas = [], p = http.createServer();
+      let suelto = false;
+      const niega = s => s.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      p.on('connect', (q, s) => { s.on('error', () => {}); suelto ? niega(s) : retenidas.push(s) });
+      await new Promise(r => p.listen(0, '127.0.0.1', r));
+      return {retenidas, env: {HTTPS_PROXY: `http://127.0.0.1:${p.address().port}`}, suelta() { suelto = true; retenidas.forEach(niega) }};
+    };
+    const paginas = () => web.visto.filter(v => !v.url.startsWith('/icono')).map(v => v.url).sort();
+    const escudo = f => f.evalua(f.barra, `document.querySelector('#escudo').textContent.trim()`);
+    const pestanas = f => f.evalua(f.barra, `[...document.querySelectorAll('.p')].map(p => p.className + ' ' + p.title).join('|')`);
+
+    const red = await intermediario(), f = new Ferox(false);
+    f.env = red.env;
+    // Una sesión de antes, con una web a la vista: tampoco se abre sin filtros.
+    f.escribe('sesion.json', JSON.stringify({tabs: [[sitio + 'sesion', 'Sesión', '', 0], [sitio + 'dormida', 'Dormida', '', 0]], active: 0}));
+    await f.abre();
+    comprueba('la ventana se abre con los filtros a medio bajar', red.retenidas.length > 0 && !f.lee('engine.dat'));
+    comprueba('y lo dice', await escudo(f) === 'preparando filtros…', await escudo(f));
+    await f.pide('nueva');
+    const nueva = await f.pagina('ferox://interno/');
+    comprueba('las páginas propias ya funcionan', !!nueva);
+    await f.pide('ir', {texto: sitio + 'anuncio'});
+    await espera(500);
+    await f.pide('prueba-abre', {texto: 'ferox://interno/marcadores'});
+    await f.evalua(await f.pagina('marcadores'), `location.href = '${sitio}enlace'`).catch(() => {});
+    await f.pide('prueba-abre', {texto: sitio + 'secreto', privada: true});
+    await espera(2000);
+    comprueba('ninguna web se abre todavía', !paginas().length, paginas());
+    comprueba('se ve cuáles esperan', (await pestanas(f)).split('|').filter(p => p.includes('cargando') && !p.includes('dormida')).length === 4, await pestanas(f));
+
+    // Otro FEROX que se abra a la vez espera a este en lugar de pisarle la descarga.
+    const antes = red.retenidas.length, otro = spawn(path.resolve(exe), ['--update-filters'], {env: {...process.env, FEROX_DATA: f.datos, ...red.env}, stdio: 'ignore', windowsHide: true});
+    const fin = new Promise(r => otro.on('exit', r));
+    await espera(1500);
+    comprueba('no se bajan dos veces a la vez', red.retenidas.length === antes && otro.exitCode === null, [antes, red.retenidas.length, otro.exitCode]);
+    f.ponFiltros(); // como si hubieran llegado
+    red.suelta();
+    comprueba('al llegar los filtros se abren solas', await hasta(() => paginas().length === 4, 15000) && paginas().join() === '/anuncio,/enlace,/secreto,/sesion', paginas());
+    comprueba('la segunda descarga termina sin repetir', await fin === 0, otro.exitCode);
+    const anuncio = await f.evalua(f.barra, `[...vistas.keys()][2]`);
+    await f.pide('activar', {id: anuncio});
+    comprueba('con los anuncios bloqueados desde la primera carga', await hasta(async () => +await escudo(f) >= 1), await escudo(f));
+    comprueba('y la dormida sigue dormida', (await pestanas(f)).split('|').some(p => p.includes('dormida')), await pestanas(f));
+    await f.cierra();
+    await f.tira();
+
+    // Sin conexión no se puede proteger, pero tampoco se queda sin navegador.
+    web.visto.length = 0;
+    const sinRed = await intermediario(), g = new Ferox(false);
+    g.env = sinRed.env;
+    await g.abre();
+    await g.pide('ir', {texto: sitio + 'normal'});
+    await espera(1000);
+    comprueba('sin red también espera', !paginas().length, paginas());
+    sinRed.suelta();
+    comprueba('si fallan, la web se abre', await hasta(() => paginas().includes('/normal'), 15000), paginas());
+    comprueba('avisando de que no hay filtros', await hasta(async () => await escudo(g) === 'sin filtros'), await escudo(g));
+    await g.cierra();
+    await g.tira();
   },
 
   async registro() {

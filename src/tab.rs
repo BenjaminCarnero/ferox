@@ -1,7 +1,7 @@
 //! Una página de WebView2 conectada a los escudos. Los eventos se convierten en `Msg` y se
 //! atienden después, en el bucle principal: así ninguno se cuela en mitad de otro.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -31,6 +31,8 @@ pub enum Wake {
     Downloaded(String, std::result::Result<(), String>),
     /// Hay una versión nueva de FEROX puesta para el próximo arranque.
     Updated(String),
+    /// Terminó la primera preparación de los filtros, bien o mal.
+    Filters,
 }
 
 pub enum Msg {
@@ -44,6 +46,8 @@ pub enum Msg {
     Address(TabId),
     Icon(TabId, String),
     Started(TabId),
+    /// Quiso abrir una web y todavía no hay filtros.
+    Held(TabId, String),
     /// Terminó de cargar, y con qué error si falló.
     Loaded(TabId, std::result::Result<(), COREWEBVIEW2_WEB_ERROR_STATUS>),
     /// Elegido en el menú de una página.
@@ -180,7 +184,8 @@ impl Unprotected {
 
 /// Lo que comparten todas las páginas.
 pub struct Shared {
-    pub shields: std::result::Result<Shields, String>,
+    /// Vacío mientras se preparan por primera vez: hasta entonces no se abre ninguna web.
+    pub shields: OnceCell<std::result::Result<Shields, String>>,
     pub unprotected: RefCell<Unprotected>,
     pub store: RefCell<Store>,
     /// La personalización, ya comprobada por `settings::clean`.
@@ -193,13 +198,13 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(
-        shields: std::result::Result<Shields, String>,
+        shields: Option<Shields>,
         unprotected: HashSet<String>,
         store: Store,
         proxy: EventLoopProxy<Wake>,
     ) -> Rc<Self> {
         Rc::new(Self {
-            shields,
+            shields: shields.map(|s| OnceCell::from(Ok(s))).unwrap_or_default(),
             unprotected: RefCell::new(Unprotected { saved: unprotected, ..Default::default() }),
             store: RefCell::new(store),
             settings: RefCell::new(crate::settings::load()),
@@ -228,7 +233,7 @@ impl Shared {
         if !matches!(url.scheme(), "http" | "https") {
             return None;
         }
-        let shields = self.shields.as_ref().ok()?;
+        let shields = self.shields.get()?.as_ref().ok()?;
         self.unprotected.borrow().is_shielded(url.host_str()?, page.private.get()).then_some(shields)
     }
 }
@@ -239,6 +244,8 @@ pub struct PageState {
     /// Dirección principal, fijada al empezar a navegar.
     pub url: RefCell<String>,
     pub blocked: Cell<u32>,
+    /// Web que se quiso abrir sin tener aún los filtros.
+    held: RefCell<String>,
     private: Cell<bool>,
     rules: RefCell<PageRules>,
     scripts: RefCell<Vec<String>>,
@@ -925,6 +932,11 @@ impl View {
                 &NavigationStartingEventHandler::create(Box::new(move |web, args| {
                     let (Some(web), Some(args)) = (web, args) else { return Ok(()) };
                     let url = text(|out| args.Uri(out));
+                    if s.shields.get().is_none() && url.starts_with("http") {
+                        p.url.replace(url.clone());
+                        p.held.replace(url);
+                        return args.SetCancel(true);
+                    }
                     p.turn.set(p.turn.get() + 1);
                     for script in p.scripts.take() {
                         let _ = web.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(script));
@@ -1010,6 +1022,10 @@ impl View {
                         return respond(html.as_bytes(), 200, w!("OK"), pages::HEADERS);
                     }
                     if is_main {
+                        // Aunque se cancele la navegación, la petición saldría igual.
+                        if !p.held.borrow().is_empty() {
+                            return respond(b"", 204, w!("No Content"), "");
+                        }
                         return Ok(());
                     }
                     let Some(shields) = s.shields_for(&p) else { return Ok(()) };
@@ -1076,6 +1092,12 @@ impl View {
             web.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |web, args| {
                     let (Some(web), Some(args)) = (web, args) else { return Ok(()) };
+                    // Y no antes: al cerrar la vista a medias, el motor deja salir la petición.
+                    let held = p.held.take();
+                    if !held.is_empty() {
+                        s.send(Msg::Held(id, held));
+                        return Ok(());
+                    }
                     // Una descarga o un fallo no cambian de página: vuelve a contar la anterior.
                     p.url.replace(text(|out| web.Source(out)));
                     let mut error = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
