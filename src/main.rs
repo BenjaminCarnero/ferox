@@ -54,23 +54,20 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // La primera vez se espera a tener filtros; después se renuevan en segundo plano y se usan
-    // en el siguiente arranque.
-    let shields = match shields::Shields::load() {
-        Ok(shields) => {
-            if shields::is_stale() {
-                let _ = update_filters_process().spawn();
-            }
-            Ok(shields)
-        },
-        Err(_) => {
-            let _ = update_filters_process().status();
-            shields::Shields::load()
-        },
-    };
-
     let event_loop = EventLoop::with_user_event().build().expect("bucle de eventos");
     let proxy = event_loop.create_proxy();
+    // La primera vez se preparan con la ventana ya abierta; después se renuevan en segundo plano y
+    // se usan en el siguiente arranque.
+    let shields = shields::Shields::load().ok();
+    if shields.is_none() {
+        let sender = event_loop.create_proxy();
+        std::thread::spawn(move || {
+            let _ = update_filters_process().status();
+            let _ = sender.send_event(tab::Wake::Filters);
+        });
+    } else if shields::is_stale() {
+        let _ = update_filters_process().spawn();
+    }
     let sender = event_loop.create_proxy();
     system::listen(move |urls| {
         let _ = sender.send_event(tab::Wake::Open(urls));

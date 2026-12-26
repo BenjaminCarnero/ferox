@@ -36,14 +36,8 @@ jobs:
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
           Start-Process "$env:RUNNER_TEMP\webview2.exe" '/silent', '/install' -Wait
           if (-not (Test-Path $clave)) { throw 'No se instaló WebView2.' }
-      - name: Lo que las pruebas esperan encontrar instalado
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Fija en 0.5.0: `actualiza` comprueba el paso desde las direcciones de entonces.
-          gh release download v0.5.0 --repo BenjaminCarnero/ferox --pattern ferox.exe --dir "$env:LOCALAPPDATA\Programs\Ferox"
-          if ($LASTEXITCODE) { throw 'No se bajó la 0.5.0.' }
-          target\debug\ferox.exe --update-filters
+      - name: Filtros, que las pruebas copian del perfil normal
+        run: target\debug\ferox.exe --update-filters
       - name: Navegador de verdad
         timeout-minutes: 15
         run: node tests/navegador.mjs target/debug/ferox.exe

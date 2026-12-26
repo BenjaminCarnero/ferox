@@ -8,6 +8,10 @@ Lo que el código tiene que seguir cumpliendo. `tests/navegador.mjs` lo comprueb
 - Si un sitio escrito sin `http://` no responde con HTTPS, se pregunta antes de abrirlo sin cifrar, con «No» por defecto.
 - Un error que no se reconoce cuenta como error de certificado.
 
+## Escudos
+
+- Mientras los filtros se preparan por primera vez no se abre ninguna web ni sale su petición: espera y se abre sola. Si no se pueden preparar, se abre sin ellos y la barra lo dice.
+
 ## Programas de Windows
 
 - `curl.exe` y `tar.exe` se llaman siempre con su ruta entera (`shields::windows_program`), nunca solo por el nombre.

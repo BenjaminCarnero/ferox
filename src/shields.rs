@@ -178,13 +178,23 @@ pub fn update() -> Result<(), String> {
     let dir = data_dir();
     let tmp = dir.join("descarga");
     fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    // FEROX se puede cerrar y volver a abrir a medias: dos a la vez se pisarían las listas.
+    let lock = fs::File::create(dir.join("descarga.lock")).map_err(|e| e.to_string())?;
+    if lock.try_lock().is_err() {
+        lock.lock().map_err(|e| e.to_string())?;
+        if !is_stale() {
+            return Ok(()); // las dejó puestas la otra
+        }
+        fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    }
     let first_party = addresses(FIRST_PARTY);
     let general = addresses(GENERAL);
     let urls = [&first_party[..], &general, &[RESOURCES.to_string()]].concat();
     let path = |i: usize| tmp.join(format!("{i}.txt"));
 
     let mut curl = curl();
-    curl.args(["--parallel", "--retry", "2", "--max-time", "120"]);
+    // Un servidor que no contesta no debe retener el primer arranque.
+    curl.args(["--parallel", "--retry", "2", "--connect-timeout", "10", "--max-time", "120"]);
     for (i, url) in urls.iter().enumerate() {
         let _ = fs::remove_file(path(i));
         curl.arg("-o").arg(path(i)).arg(url);

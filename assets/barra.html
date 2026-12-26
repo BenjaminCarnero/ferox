@@ -146,8 +146,8 @@ function pinta(m){
   $('#maximizar').textContent=m.maximized?'\uE923':'\uE922';
   $('#maximizar').title=$('#maximizar').ariaLabel=m.maximized?'Restaurar':'Maximizar';
   const e=$('#escudo');e.disabled=!m.site;e.className=m.shields?'':'no';
-  e.querySelector('span').textContent=m.broken?'sin filtros':!m.site?'':m.shields?m.blocked:'no';
-  e.title=m.broken?'No se pudieron cargar los filtros: FEROX no está bloqueando anuncios. Comprueba la conexión y reinícialo':m.shields?`${m.blocked} anuncios y rastreadores bloqueados. Pulsa para desactivar los escudos en este sitio`:'Escudos desactivados en este sitio. Pulsa para activarlos';
+  e.querySelector('span').textContent=m.broken?'sin filtros':m.preparing?'preparando filtros…':!m.site?'':m.shields?m.blocked:'no';
+  e.title=m.broken?'No se pudieron cargar los filtros: FEROX no está bloqueando anuncios. Comprueba la conexión y reinícialo':m.preparing?'FEROX está bajando los filtros. Las webs se abrirán solas en cuanto estén':m.shields?`${m.blocked} anuncios y rastreadores bloqueados. Pulsa para desactivar los escudos en este sitio`:'Escudos desactivados en este sitio. Pulsa para activarlos';
 }
 chrome.webview.addEventListener('message',({data:m})=>{
   if(m.tabs)pinta(m);
