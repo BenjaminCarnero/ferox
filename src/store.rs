@@ -7,9 +7,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{Value, json};
+use serde_json::{Value, from_value, json};
 
-use crate::shields::{data_dir, replace};
+use crate::disk::{self, Json};
+use crate::log;
+use crate::shields::data_dir;
 
 const HISTORY_MAX: usize = 5000;
 
@@ -21,26 +23,21 @@ pub struct Visit {
 
 pub struct Store {
     pub history: Vec<Visit>,
-    /// Dirección y título, en el orden en que se añadieron.
-    pub bookmarks: Vec<(String, String)>,
-    /// Por servidor, lo que el usuario ocultó: selector y, si solo vale en una página, cuál.
-    pub hidden: HashMap<String, Vec<(String, String)>>,
+    pub bookmarks: Bookmarks,
+    pub hidden: Hidden,
 }
+
+/// Dirección y título, en el orden en que se añadieron.
+type Bookmarks = Vec<(String, String)>;
+/// Por servidor, lo que el usuario ocultó: selector y, si solo vale en una página, cuál.
+type Hidden = HashMap<String, Vec<(String, String)>>;
+
+const BOOKMARKS: Json = Json { name: "marcadores.json", valid: |v| from_value::<Bookmarks>(v.clone()).is_ok() };
+const HIDDEN: Json = Json { name: "ocultos.json", valid: |v| from_value::<Hidden>(v.clone()).is_ok() };
+const SESSION: Json = Json { name: "sesion.json", valid: Value::is_object };
 
 fn history_path() -> PathBuf {
     data_dir().join("historial.jsonl")
-}
-
-fn bookmarks_path() -> PathBuf {
-    data_dir().join("marcadores.json")
-}
-
-fn hidden_path() -> PathBuf {
-    data_dir().join("ocultos.json")
-}
-
-fn session_path() -> PathBuf {
-    data_dir().join("sesion.json")
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -51,21 +48,33 @@ fn line(visit: &Visit) -> String {
     json!({"t": visit.time, "u": visit.url, "n": visit.title}).to_string() + "\n"
 }
 
-fn save(path: PathBuf, data: &str) {
-    if let Err(error) = replace(&path, data.as_bytes()) {
-        eprintln!("No se guardó {}: {error}", path.display());
+/// Una línea a medias (corte de luz) o que no es texto se ignora; las demás se conservan.
+fn parse_history(data: &[u8]) -> Vec<Visit> {
+    data.split(|b| *b == b'\n')
+        .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+        .map(|v| Visit { time: v["t"].as_u64().unwrap_or(0), url: text(&v, "u"), title: text(&v, "n") })
+        .collect()
+}
+
+fn append(text: &str) {
+    let file = fs::OpenOptions::new().create(true).append(true).open(history_path());
+    if let Err(error) = file.and_then(|mut f| f.write_all(text.as_bytes())) {
+        log::error(&format!("No se guardó el historial: {error}"));
     }
+}
+
+/// Sin copias, a propósito: lo que se borra del historial tiene que desaparecer.
+fn rewrite(history: &[Visit]) {
+    disk::write(&history_path(), history.iter().map(line).collect::<String>().as_bytes());
 }
 
 impl Store {
     pub fn load() -> Self {
-        // Una línea a medias (corte de luz) se ignora; el resto del historial se conserva.
-        let mut history: Vec<Visit> = fs::read_to_string(history_path())
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .map(|v| Visit { time: v["t"].as_u64().unwrap_or(0), url: text(&v, "u"), title: text(&v, "n") })
-            .collect();
+        let saved = disk::read(&history_path()).unwrap_or_default();
+        let mut history = parse_history(&saved);
+        if saved.last().is_some_and(|b| *b != b'\n') {
+            append("\n"); // si no, la próxima visita se pegaría a la línea a medias
+        }
         // Cada visita se escribe dos veces, sin y con título: vale la última.
         history.dedup_by(|next, kept| {
             let same = next.url == kept.url;
@@ -76,21 +85,15 @@ impl Store {
         });
         if history.len() > HISTORY_MAX {
             history.drain(..history.len() - HISTORY_MAX);
-            save(history_path(), &history.iter().map(line).collect::<String>());
+            rewrite(&history);
         }
-        let bookmarks = fs::read_to_string(bookmarks_path())
-            .ok()
-            .and_then(|t| serde_json::from_str::<Vec<(String, String)>>(&t).ok())
-            .unwrap_or_default();
-        let hidden = fs::read_to_string(hidden_path())
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let bookmarks = BOOKMARKS.load(&data_dir()).and_then(|v| from_value(v).ok()).unwrap_or_default();
+        let hidden = HIDDEN.load(&data_dir()).and_then(|v| from_value(v).ok()).unwrap_or_default();
         Self { history, bookmarks, hidden }
     }
 
     pub fn visit(&mut self, url: &str, title: &str) {
-        if !url.starts_with("http") || url.starts_with(crate::pages::ORIGIN) {
+        if !url.starts_with("http") {
             return;
         }
         if self.history.last().is_some_and(|v| v.url == url && v.title == title) {
@@ -98,10 +101,7 @@ impl Store {
         }
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let visit = Visit { time, url: url.to_string(), title: title.to_string() };
-        let file = fs::OpenOptions::new().create(true).append(true).open(history_path());
-        if let Err(error) = file.and_then(|mut f| f.write_all(line(&visit).as_bytes())) {
-            eprintln!("No se guardó el historial: {error}");
-        }
+        append(&line(&visit));
         // El título suele llegar después de la dirección: se actualiza la misma visita.
         self.history.pop_if(|last| last.url == url);
         self.history.push(visit);
@@ -109,7 +109,7 @@ impl Store {
 
     pub fn forget(&mut self, url: Option<&str>) {
         self.history.retain(|v| url.is_some_and(|u| u != v.url));
-        save(history_path(), &self.history.iter().map(line).collect::<String>());
+        rewrite(&self.history);
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -157,11 +157,11 @@ impl Store {
     }
 
     fn save_hidden(&self) {
-        save(hidden_path(), &json!(self.hidden).to_string());
+        HIDDEN.save(&data_dir(), &json!(self.hidden));
     }
 
     fn save_bookmarks(&self) {
-        save(bookmarks_path(), &json!(self.bookmarks).to_string());
+        BOOKMARKS.save(&data_dir(), &json!(self.bookmarks));
     }
 
     /// Copia los marcadores de Brave que falten. Solo lee su fichero; no lo modifica.
@@ -268,14 +268,11 @@ fn short(url: &str) -> Option<(&str, usize)> {
 }
 
 pub fn load_session() -> Value {
-    fs::read_to_string(session_path())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null)
+    SESSION.load(&data_dir()).unwrap_or(Value::Null)
 }
 
 pub fn save_session(session: &Value) {
-    save(session_path(), &session.to_string());
+    SESSION.save(&data_dir(), session);
 }
 
 #[cfg(test)]
@@ -293,6 +290,13 @@ mod tests {
         let urls = |t: &str| store.suggest(t).into_iter().map(|s| s.0).collect::<Vec<_>>();
         assert_eq!(urls("fotos GATOS"), ["https://c.test/", "https://a.test/gatos"]);
         assert!(urls("  ").is_empty());
+    }
+
+    #[test]
+    fn a_broken_line_does_not_hide_the_history() {
+        let data = b"{\"t\":1,\"u\":\"https://a.test/\",\"n\":\"A\"}\n{\"t\":2,\"u\":\"\xff\xfe\n{\"t\":3,\"u\":\"https://b.test/\",\"n\":\"B\"}\n{\"t\":4,";
+        let urls: Vec<String> = parse_history(data).into_iter().map(|v| v.url).collect();
+        assert_eq!(urls, ["https://a.test/", "https://b.test/"]);
     }
 
     #[test]

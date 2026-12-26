@@ -9,18 +9,34 @@ use serde_json::{Value, json};
 use crate::{extensions, settings};
 use crate::store::Store;
 
-pub const ORIGIN: &str = "https://ferox.internal/";
-pub const HISTORY: &str = "https://ferox.internal/historial";
-pub const BOOKMARKS: &str = "https://ferox.internal/marcadores";
-pub const MEMORY: &str = "https://ferox.internal/memoria";
-pub const SETTINGS: &str = "https://ferox.internal/ajustes";
-pub const EXTENSIONS: &str = "https://ferox.internal/extensiones";
-pub const PRIVATE: &str = "https://ferox.internal/privada";
+/// Un esquema propio y no `https://`: las extensiones con permiso para todas las webs no lo alcanzan.
+pub const SCHEME: &str = "ferox";
+pub const ORIGIN: &str = "ferox://interno/";
+/// Hasta la 0.5.0. Sale en las sesiones guardadas.
+const OLD_ORIGIN: &str = "https://ferox.internal/";
+/// Solo se sirve a la barra; en una pestaña es una dirección cualquiera.
+pub const BAR: &str = "ferox://interno/barra";
+pub const HISTORY: &str = "ferox://interno/historial";
+pub const BOOKMARKS: &str = "ferox://interno/marcadores";
+pub const MEMORY: &str = "ferox://interno/memoria";
+pub const SETTINGS: &str = "ferox://interno/ajustes";
+pub const EXTENSIONS: &str = "ferox://interno/extensiones";
+pub const PRIVATE: &str = "ferox://interno/privada";
 
 /// Ninguna web puede incrustar ni leer estas páginas.
 pub const HEADERS: &str = "Content-Type: text/html; charset=utf-8\r\n\
     Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\
     Cross-Origin-Resource-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store";
+
+/// La barra enseña además los iconos de las webs.
+pub fn bar_headers() -> String {
+    HEADERS.replace("img-src data:", "img-src data: http: https:")
+}
+
+/// Una dirección guardada, puesta al día.
+pub fn current(url: &str) -> String {
+    url.strip_prefix(OLD_ORIGIN).map_or_else(|| url.to_string(), |page| format!("{ORIGIN}{page}"))
+}
 
 static LOGO: LazyLock<String> =
     LazyLock::new(|| BASE64_STANDARD.encode(include_bytes!("../assets/nueva-pestana.png")));
@@ -74,6 +90,14 @@ pub fn bar(settings: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_addresses_move_to_the_new_scheme() {
+        assert_eq!(current("https://ferox.internal/historial"), HISTORY);
+        assert_eq!(current("https://ferox.internal/"), ORIGIN);
+        assert_eq!(current("https://ferox.internal.otro.test/"), "https://ferox.internal.otro.test/");
+        assert!(bar_headers().contains("img-src data: http: https:;"));
+    }
 
     #[test]
     fn titles_cannot_break_out_of_the_data() {

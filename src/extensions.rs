@@ -16,8 +16,8 @@ use webview2_com::*;
 use url::Url;
 use windows::core::{HSTRING, Interface, Result};
 
-use crate::pages;
-use crate::shields::{curl, data_dir, quiet};
+use crate::log;
+use crate::shields::{curl, data_dir, quiet, replace, windows_program};
 use crate::system::sha256;
 use crate::tab::{Msg, Shared, text};
 
@@ -96,7 +96,6 @@ fn powers(manifest: &Value) -> Vec<String> {
     }
     let known = [
         ("cookies", "Usar tus sesiones iniciadas (cookies)"),
-        ("debugger", "Controlar tus pestañas"),
         ("tabCapture", "Capturar el sonido y la imagen de las pestañas sin preguntar"),
         ("proxy", "Desviar toda tu conexión"),
         ("nativeMessaging", "Hablar con otros programas del equipo"),
@@ -115,7 +114,7 @@ fn asks(dir: &Path) -> BTreeSet<String> {
         .flat_map(|script| strings(&script["matches"]))
         .chain(strings(&manifest["permissions"]))
         .chain(strings(&manifest["host_permissions"]))
-        .filter(|p| *p != "background") // se quita al ponerla
+        .filter(|p| !DENIED.contains(p))
         .map(str::to_string)
         .collect()
 }
@@ -141,6 +140,7 @@ fn describe(id: &str, dir: &Path) -> Option<Value> {
         "permisos": powers(&manifest),
         "aviso": WARNINGS.iter().find(|(known, _)| *known == id).map(|(_, why)| why),
         "captura": strings(&manifest["permissions"]).any(|p| p == "tabCapture"),
+        "depura": strings(&manifest["permissions"]).any(|p| p == "debugger"),
     }))
 }
 
@@ -163,9 +163,19 @@ pub fn prepare() -> Vec<Value> {
             continue;
         }
         if mine.exists() && let Err(error) = install(&dir, &mine) {
-            eprintln!("No se actualizó la extensión {id}: {error}");
+            log::error(&format!("No se actualizó la extensión {id}: {error}"));
         }
         let _ = fs::remove_dir_all(&dir); // también las que se bajaron y no se llegaron a aceptar
+    }
+    // Las que puso una versión anterior de FEROX, que quitaba menos permisos.
+    for (id, dir) in entries(&folder()).filter(|(id, _)| is_id(id)) {
+        let path = dir.join("manifest.json");
+        let Some(old) = read_json(&path) else { continue };
+        let mut new = old.clone();
+        adapt(&mut new);
+        if new != old && let Err(error) = replace(&path, new.to_string().as_bytes()) {
+            log::error(&format!("No se pudieron quitar permisos a la extensión {id}: {error}"));
+        }
     }
     installed()
 }
@@ -235,18 +245,19 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Adapta el manifiesto a FEROX. Sin `background`, que mantiene vivo el motor al cerrar la ventana.
-/// Las páginas propias (historial, marcadores) no son para las extensiones, igual que en Chrome.
-/// shortcut: solo cubre los guiones declarados; una con permiso para todo aún podría inyectar otros.
+/// Permisos que FEROX no da. `background` mantiene vivo el motor al cerrar la ventana. Con `debugger`
+/// una extensión se engancha a una pestaña antes de que cargue y llega a las páginas propias.
+/// shortcut: deja sin su función a las que depuran, devolverlo si las páginas propias pasan a un
+/// perfil sin extensiones.
+const DENIED: [&str; 2] = ["background", "debugger"];
+
+/// Adapta el manifiesto a FEROX.
 fn adapt(manifest: &mut Value) {
-    if let Some(asked) = manifest.get_mut("permissions").and_then(Value::as_array_mut) {
-        asked.retain(|p| p != "background");
-    }
-    // `get_mut`: indexar crearía un campo nulo, y el motor rechaza la extensión.
-    for script in manifest.get_mut("content_scripts").and_then(Value::as_array_mut).into_iter().flatten() {
-        let mut excluded: Vec<Value> = script["exclude_matches"].as_array().cloned().unwrap_or_default();
-        excluded.push(format!("{}*", pages::ORIGIN).into());
-        script["exclude_matches"] = excluded.into();
+    for list in ["permissions", "optional_permissions"] {
+        // `get_mut`: indexar crearía un campo nulo, y el motor rechaza la extensión.
+        if let Some(asked) = manifest.get_mut(list).and_then(Value::as_array_mut) {
+            asked.retain(|p| !p.as_str().is_some_and(|p| DENIED.contains(&p)));
+        }
     }
 }
 
@@ -335,14 +346,17 @@ pub fn refuse(id: &str) {
     let _ = fs::remove_dir_all(staged(id));
 }
 
-/// Lo que se pregunta antes de poner una recién bajada.
+/// Lo que se pregunta antes de poner una extensión, o una versión nueva de ella.
 pub fn question(id: &str) -> Option<String> {
-    let found = describe(id, &staged(id))?;
+    let (_, _, from) = sources().into_iter().find(|(known, ..)| known == id)?;
+    let found = describe(id, &from)?;
+    let what = if folder().join(id).exists() { "Actualizar" } else { "Añadir" };
     let powers: Vec<String> = strings(&found["permisos"]).map(|p| format!("• {p}")).collect();
     let powers = if powers.is_empty() { "No pide permisos especiales.".into() } else { format!("Podrá:\n{}", powers.join("\n")) };
     let warning = found["aviso"].as_str().map_or(String::new(), |w| format!("CUIDADO: {w}\n\n"));
     let later = if found["captura"] == true { "\n\nNo podrá captar el sonido: solo puede hacerlo el control de volumen que FEROX ya lleva." } else { "" };
-    Some(format!("¿Añadir «{}» a FEROX?\n\n{warning}{powers}{later}", found["nombre"].as_str()?))
+    let limited = if found["depura"] == true { "\n\nPide depurar las pestañas y FEROX no lo permite: puede que no funcione del todo." } else { "" };
+    Some(format!("¿{what} «{}» en FEROX?\n\n{warning}{powers}{later}{limited}", found["nombre"].as_str()?))
 }
 
 /// Campos de un mensaje protobuf cuyos valores son todos bloques de bytes, como la cabecera CRX.
@@ -407,7 +421,7 @@ pub fn download(id: &str, engine: &str) -> std::result::Result<(), String> {
         let _ = fs::remove_dir_all(&to);
         fs::create_dir_all(&to).map_err(failed)?;
         // tar.exe viene con Windows, abre ZIP y no deja escribir fuera de la carpeta.
-        if !quiet("tar.exe").arg("-xf").arg(&package).arg("-C").arg(&to).status().map_err(failed)?.success() {
+        if !quiet(&windows_program("tar.exe")).arg("-xf").arg(&package).arg("-C").arg(&to).status().map_err(failed)?.success() {
             return Err("No se pudo abrir el paquete de la tienda.".into());
         }
         let path = to.join("manifest.json");
@@ -456,7 +470,7 @@ pub fn look_for_updates(installed: &[Value], engine: &str) {
         let Some(answer) = curl().args(["--max-time", "60"]).arg(url).output().ok().filter(|o| o.status.success()) else { return };
         for id in outdated(&String::from_utf8_lossy(&answer.stdout)) {
             if let Err(error) = download(&id, &engine) {
-                eprintln!("No se bajó la versión nueva de {id}: {error}");
+                log::error(&format!("No se bajó la versión nueva de {id}: {error}"));
             }
         }
         let _ = fs::write(&stamp, format!("{:?}", SystemTime::now()));
@@ -522,7 +536,7 @@ mod tests {
         fs::create_dir_all(from.join("_metadata")).unwrap();
         fs::create_dir_all(from.join("_locales/en")).unwrap();
         fs::write(from.join("_locales/en/messages.json"), r#"{"Nombre":{"message":"Prueba"}}"#).unwrap();
-        let manifest = r#"{"name":"__MSG_nombre__","version":"1.0","default_locale":"en","permissions":["cookies","background"],
+        let manifest = r#"{"name":"__MSG_nombre__","version":"1.0","default_locale":"en","permissions":["cookies","background","debugger"],"optional_permissions":["tabs","debugger"],
             "action":{"default_popup":"p.html"},"content_scripts":[{"matches":["*://*.twitch.tv/*"],"js":["a.js"]}]}"#;
         fs::write(from.join("manifest.json"), format!("\u{feff}{manifest}")).unwrap();
         install(&from, &to).unwrap();
@@ -538,7 +552,8 @@ mod tests {
         adapt(&mut plain);
         assert_eq!(plain, json!({"name": "a"}));
         assert_eq!(copied["permissions"], json!(["cookies"]));
-        assert_eq!(copied["content_scripts"][0]["exclude_matches"], json!(["https://ferox.internal/*"]));
+        assert_eq!(copied["optional_permissions"], json!(["tabs"]));
+        assert_eq!(copied["content_scripts"], json!([{"matches": ["*://*.twitch.tv/*"], "js": ["a.js"]}]));
     }
 
     #[test]

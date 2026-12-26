@@ -17,6 +17,8 @@ Navegador ligero para Windows, escrito en Rust sobre WebView2. *Browse free. Sta
 
 Windows puede avisar de «editor desconocido»: el programa no lleva un certificado de Windows.
 
+Si algo falla, queda apuntado en `%LOCALAPPDATA%\Ferox\errores.log`, sin las webs que visitas. Ese archivo no se envía a nadie.
+
 FEROX no envía datos de uso, pero WebView2, el motor de Microsoft, [envía los que considera necesarios](https://learn.microsoft.com/microsoft-edge/webview2/concepts/data-privacy).
 
 ## Compilar
@@ -24,6 +26,8 @@ FEROX no envía datos de uso, pero WebView2, el motor de Microsoft, [envía los 
 Con Rust 1.100 o posterior y las herramientas de C++ de Visual Studio: `cargo build --release`.
 
 Para publicar una versión se sube `version` en `Cargo.toml`, se suben los cambios y se ejecuta `publicar.ps1 -Publicar`. Hace falta la clave privada, que no está en este repositorio.
+
+Con el navegador de verdad, sin que se vea ninguna ventana (hace falta Node 24): `cargo build --features pruebas` y `node tests/navegador.mjs target/debug/ferox.exe`. Usa los filtros y la versión del FEROX instalado. GitHub repite estas pruebas y `cargo test` en cada propuesta de cambios y en cada subida a `main`. Lo que protege FEROX y cómo está en [SEGURIDAD.md](SEGURIDAD.md).
 
 ## Licencia
 

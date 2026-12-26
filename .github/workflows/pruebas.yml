@@ -1,0 +1,49 @@
+# Las mismas pruebas que en local, en una máquina de GitHub que se tira al acabar.
+# No compila la versión que se publica ni conoce su clave: eso es solo de `publicar.ps1`.
+name: Pruebas
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1 # el mismo que en publicar.ps1
+jobs:
+  pruebas:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Pruebas unitarias
+        run: cargo test --locked
+      - name: Compilar para el navegador de verdad
+        run: cargo build --locked --features pruebas
+      - name: WebView2, si la máquina no lo trae
+        run: |
+          $clave = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          if (Test-Path $clave) { "Ya está: $((Get-ItemProperty $clave).pv)"; exit 0 }
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
+          Start-Process "$env:RUNNER_TEMP\webview2.exe" '/silent', '/install' -Wait
+          if (-not (Test-Path $clave)) { throw 'No se instaló WebView2.' }
+      - name: Lo que las pruebas esperan encontrar instalado
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Fija en 0.5.0: `actualiza` comprueba el paso desde las direcciones de entonces.
+          gh release download v0.5.0 --repo BenjaminCarnero/ferox --pattern ferox.exe --dir "$env:LOCALAPPDATA\Programs\Ferox"
+          if ($LASTEXITCODE) { throw 'No se bajó la 0.5.0.' }
+          target\debug\ferox.exe --update-filters
+      - name: Navegador de verdad
+        timeout-minutes: 15
+        run: node tests/navegador.mjs target/debug/ferox.exe

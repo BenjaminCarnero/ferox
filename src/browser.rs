@@ -20,11 +20,11 @@ use winit::platform::windows::IconExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Theme, Window, WindowId};
 
-use crate::{extensions, pages, settings, volume};
-use crate::shields::{Shields, data_dir, replace};
+use crate::{disk, extensions, log, pages, settings, volume};
+use crate::shields::{Shields, data_dir};
 use crate::store::{Store, load_session, save_session};
 use crate::system;
-use crate::tab::{Msg, NewWindow, PageState, Place, Shared, Shortcut, TabId, View, Wake, dismiss_popup, flag, open_in_tabs, processes, set_canvas, text,
+use crate::tab::{Msg, NewWindow, PageState, Place, Shared, Shortcut, TabId, View, Wake, dismiss_popup, flag, open_in_tabs, process_failure, processes, serve_bar, set_canvas, text,
     watch_keys,
 };
 
@@ -57,7 +57,7 @@ struct Tab {
     restore_scroll: bool,
     hidden_since: Instant,
     crashed: Option<Instant>,
-    /// Lo escrito sin `https://`, que se supuso: si falla se prueba sin cifrar o se busca.
+    /// Lo escrito sin `https://`, que se supuso: si falla, `after_failure` dice qué hacer.
     guess: Option<String>,
     /// No deja historial ni sesión guardada, y sus cookies se borran al cerrar la última.
     private: bool,
@@ -135,7 +135,8 @@ struct SiteList {
 
 impl SiteList {
     fn load(name: &'static str) -> Self {
-        let text = std::fs::read_to_string(data_dir().join(name)).unwrap_or_default();
+        let data = disk::read(&data_dir().join(name)).unwrap_or_default();
+        let text = String::from_utf8_lossy(&data);
         Self { name, sites: text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect() }
     }
 
@@ -145,9 +146,7 @@ impl SiteList {
         }
         let mut lines: Vec<&str> = self.sites.iter().map(String::as_str).collect();
         lines.sort_unstable();
-        if let Err(error) = replace(&data_dir().join(self.name), lines.join("\n").as_bytes()) {
-            eprintln!("No se guardó {}: {error}", self.name);
-        }
+        disk::write(&data_dir().join(self.name), lines.join("\n").as_bytes());
     }
 }
 
@@ -169,7 +168,8 @@ fn parse_address(engine: &str, input: &str) -> Url {
     if input.contains(char::is_whitespace) {
         return search();
     }
-    let local = input.starts_with("localhost") || input.starts_with("127.0.0.1");
+    // El servidor entero: `localhost.otro.com` no es este equipo.
+    let local = matches!(input.split(['/', ':', '?', '#']).next(), Some("localhost" | "127.0.0.1"));
     if input.contains("://") || input.starts_with("about:") || input.starts_with("data:") {
         return Url::parse(input).unwrap_or_else(|_| search());
     }
@@ -189,6 +189,30 @@ fn parse_address(engine: &str, input: &str) -> Url {
     }
 }
 
+/// Qué hacer cuando falla una dirección escrita sin protocolo, en la que se supuso `https://`.
+#[derive(Debug, PartialEq)]
+enum Retry {
+    Search,
+    /// Nadie contesta con cifrado: preguntar si se abre sin él.
+    AskPlain,
+    /// Dejar a la vista el error del motor.
+    Stay,
+}
+
+/// Solo un fallo de conexión permite ofrecer abrirla sin cifrar. Con un certificado malo nunca: es
+/// justo lo que vería quien tenga a alguien en medio. Lo que no se conoce cuenta como certificado.
+fn after_failure(error: COREWEBVIEW2_WEB_ERROR_STATUS) -> Retry {
+    match error {
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => Retry::Search,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE
+        | COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED => Retry::AskPlain,
+        _ => Retry::Stay,
+    }
+}
+
 /// Lo que Windows u otro programa puede pedir abrir: una web o un documento local existente.
 pub fn external_address(argument: &str) -> Option<String> {
     if let Ok(url) = Url::parse(argument)
@@ -203,7 +227,7 @@ pub fn external_address(argument: &str) -> Option<String> {
 /// La web de una dirección, sin contar las páginas propias.
 fn site(url: &str) -> Option<String> {
     let url = Url::parse(url).ok()?;
-    let web = matches!(url.scheme(), "http" | "https") && !url.as_str().starts_with(pages::ORIGIN);
+    let web = matches!(url.scheme(), "http" | "https");
     url.host_str().filter(|_| web).map(str::to_string)
 }
 
@@ -376,6 +400,10 @@ impl App {
         unsafe {
             options.set_are_browser_extensions_enabled(true);
             options.set_additional_browser_arguments(arguments);
+            // Sin orígenes permitidos: ninguna web puede pedir ni incrustar las páginas propias.
+            let own = CoreWebView2CustomSchemeRegistration::new(pages::SCHEME.into());
+            own.set_has_authority_component(true);
+            options.set_scheme_registrations(vec![Some(own.into())]);
         }
         let options: ICoreWebView2EnvironmentOptions = options.into();
         let started = unsafe {
@@ -408,7 +436,7 @@ impl App {
             }
         };
         if let Err(error) = created {
-            eprintln!("No se pudo crear la página: {error}");
+            log::error(&format!("No se pudo crear la página: {error}"));
         }
     }
 
@@ -604,6 +632,7 @@ impl App {
             self.tabs[i].private = false;
             self.tabs[i].url = pages::ORIGIN.to_string();
             self.tabs[i].title.clear();
+            self.tabs[i].icon.clear();
             self.quit(event_loop);
             return;
         }
@@ -622,6 +651,9 @@ impl App {
         }
         if let Some(view) = tab.view {
             let _ = unsafe { view.controller.Close() };
+        }
+        if !self.tabs.iter().any(|t| t.private) {
+            self.shared.unprotected.borrow_mut().private.clear();
         }
         if !tab.private && !tab.url.starts_with(pages::ORIGIN) {
             self.closed.push((tab.url, tab.title));
@@ -714,11 +746,12 @@ impl App {
         let active = self.session["active"].as_u64().unwrap_or(0) as usize;
         for (i, saved) in self.session["tabs"].as_array().cloned().unwrap_or_default().iter().enumerate() {
             // Las pestañas nuevas sin usar no se recuperan, salvo la que se estaba viendo.
-            let Some(url) = saved[0].as_str().filter(|u| *u != pages::ORIGIN || i == active) else { continue };
+            let url = saved[0].as_str().map(pages::current).filter(|u| *u != pages::ORIGIN || i == active);
+            let Some(url) = url else { continue };
             self.last_id += 1;
             self.tabs.push(Tab {
                 id: self.last_id,
-                url: url.to_string(),
+                url,
                 title: saved[1].as_str().unwrap_or_default().to_string(),
                 icon: saved[2].as_str().unwrap_or_default().to_string(),
                 loading: false,
@@ -808,7 +841,7 @@ impl App {
             "forward": web.is_some_and(|w| flag(|out| unsafe { w.CanGoForward(out) })),
             "starred": self.shared.store.borrow().is_bookmarked(&tab.url),
             "site": host.is_some(),
-            "shields": host.is_some_and(|h| !self.shared.unprotected.borrow().contains(&h)),
+            "shields": host.is_some_and(|h| self.shared.unprotected.borrow().is_shielded(&h, tab.private)),
             "broken": self.shared.shields.is_err(),
             "blocked": tab.state.blocked.get(),
             "maximized": self.window.as_ref().is_some_and(Window::is_maximized),
@@ -928,15 +961,36 @@ impl App {
             "recargar" => self.shortcut(Shortcut::Reload, event_loop),
             "estrella" => self.shortcut(Shortcut::Bookmark, event_loop),
             "escudo" => {
-                if let Some(host) = self.active_tab().and_then(|t| site(&t.url)) {
-                    self.unprotected_file.toggle(&host);
-                    self.shared.unprotected.replace(self.unprotected_file.sites.clone());
+                if let Some((host, private)) = self.active_tab().and_then(|t| Some((site(&t.url)?, t.private))) {
+                    let mut unprotected = self.shared.unprotected.borrow_mut();
+                    if !private {
+                        self.unprotected_file.toggle(&host);
+                        unprotected.saved = self.unprotected_file.sites.clone();
+                    } else if !unprotected.private.remove(&host) {
+                        unprotected.private.insert(host);
+                    }
+                    drop(unprotected);
                     self.shortcut(Shortcut::Reload, event_loop);
                 }
             },
             "menu" => self.menu(event_loop),
             "extensiones" => self.extension_menu(),
             "tienda" => self.download_extension(),
+            #[cfg(feature = "pruebas")]
+            "prueba-abre" => drop(self.open_from(None, typed, false, message["privada"] == true, None)),
+            #[cfg(feature = "pruebas")]
+            "prueba-borrar" => self.clear_data(),
+            #[cfg(feature = "pruebas")]
+            "prueba-fallo" => panic!("de prueba en {typed}"),
+            #[cfg(feature = "pruebas")]
+            "prueba-claves" => {
+                let saves = |v: &View| {
+                    let settings = unsafe { v.web.Settings() }.and_then(|s| s.cast::<ICoreWebView2Settings4>());
+                    settings.is_ok_and(|s| flag(|out| unsafe { s.IsPasswordAutosaveEnabled(out) }))
+                };
+                let list: Vec<(bool, bool)> = self.tabs.iter().filter_map(|t| Some((t.private, saves(t.view.as_ref()?)))).collect();
+                system::message(self.hwnd(), &format!("claves {}", json!(list)));
+            },
             _ => {},
         }
     }
@@ -981,9 +1035,11 @@ impl App {
             orders.splice(0..0, [(restart.as_str(), Some(Shortcut::Restart)), ("", None)]);
         }
         let mut labels: Vec<&str> = orders.iter().map(|(label, _)| *label).collect();
+        labels.push("Personalizar…\tCtrl+,");
+        // Las privadas ya no se descargan, y apuntar el sitio dejaría rastro.
+        let private = self.active_tab().is_some_and(|t| t.private);
+        labels.extend((!private).then_some(awake));
         labels.extend([
-            "Personalizar…\tCtrl+,",
-            awake,
             "Importar marcadores de Brave",
             "Usar FEROX como navegador predeterminado…",
             "",
@@ -993,7 +1049,8 @@ impl App {
         if let Some((_, Some(order))) = picked.and_then(|i| orders.get(i)) {
             return self.shortcut(*order, event_loop);
         }
-        match picked.and_then(|i| i.checked_sub(orders.len())) {
+        let last = picked.and_then(|i| i.checked_sub(orders.len()));
+        match last.map(|i| i + usize::from(private && i > 0)) {
             Some(0) => self.show_page(pages::SETTINGS),
             Some(1) => {
                 if let Some(host) = host {
@@ -1010,6 +1067,21 @@ impl App {
             Some(3) => system::open_default_apps(),
             Some(5) => self.quit(event_loop),
             _ => {},
+        }
+    }
+
+    fn ask_plain(&mut self, id: TabId, url: &Url) {
+        let question = format!(
+            "«{}» no responde con una conexión cifrada (HTTPS).\n\n¿Abrirlo sin cifrar? Otras personas de tu red \
+             podrían ver y cambiar lo que envíes y recibas. No escribas contraseñas ni datos de pago.",
+            url.host_str().unwrap_or_default(),
+        );
+        if system::confirm(self.hwnd(), &question)
+            // La pregunta deja pasar eventos: la pestaña puede estar ya en otro sitio.
+            && let Some(tab) = self.tab(id).filter(|t| t.url == url.as_str())
+            && let Some(view) = &tab.view
+        {
+            view.navigate(&url.as_str().replacen("https", "http", 1));
         }
     }
 
@@ -1034,7 +1106,7 @@ impl App {
         match result.and_then(|()| extensions::question(id).ok_or("No se entiende su manifest.json.".into())) {
             Ok(question) if system::confirm(self.hwnd(), &question) => self.change_extension(id, false),
             Ok(_) => extensions::refuse(id),
-            Err(error) => system::message(self.hwnd(), &error),
+            Err(error) => system::failure(self.hwnd(), &error),
         }
     }
 
@@ -1111,7 +1183,7 @@ impl App {
     fn no_volume(&mut self, error: &str) {
         self.close_mixer();
         self.tabs.iter_mut().for_each(|t| t.volume = 100);
-        system::message(self.hwnd(), &format!("No se pudo cambiar el volumen.\n{error}"));
+        system::failure(self.hwnd(), &format!("No se pudo cambiar el volumen.\n{error}"));
     }
 
     fn extension_menu(&mut self) {
@@ -1253,22 +1325,26 @@ impl App {
     }
 
     fn clear_data(&self) {
-        let Some(view) = self.active_tab().and_then(|t| t.view.as_ref()) else { return };
+        // La barra siempre es del perfil normal, que es del que habla la pregunta.
+        let Some(bar) = &self.bar else { return };
         if !system::confirm(self.hwnd(), "Se cerrarán tus sesiones en las webs y se borrarán cookies, caché y contraseñas guardadas en FEROX. No se puede deshacer. ¿Continuar?") {
             return;
         }
         let window = self.hwnd();
         let done = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
             if let Err(error) = result {
-                system::message(window, &format!("No se pudo borrar todo: {error}"));
+                system::failure(window, &format!("No se pudo borrar todo: {error}"));
             }
             Ok(())
         }));
-        let cleared = view.web.cast::<ICoreWebView2_13>().and_then(|web| unsafe {
-            web.Profile()?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingDataAll(&done)
-        });
-        if let Err(error) = cleared {
-            system::message(window, &format!("No se pudo borrar: {error}"));
+        let private = self.active_tab().filter(|t| t.private).and_then(|t| t.view.as_ref());
+        for view in [bar].into_iter().chain(private) {
+            let cleared = view.web.cast::<ICoreWebView2_13>().and_then(|web| unsafe {
+                web.Profile()?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingDataAll(&done)
+            });
+            if let Err(error) = cleared {
+                system::failure(window, &format!("No se pudo borrar: {error}"));
+            }
         }
     }
 
@@ -1357,7 +1433,7 @@ impl App {
                         _ => view.print(),
                     };
                     if let Err(error) = done {
-                        eprintln!("{shortcut:?}: {error}");
+                        log::error(&format!("{shortcut:?}: {error}"));
                     }
                 }
             },
@@ -1385,7 +1461,7 @@ impl App {
         let connected = ready.and_then(|controller| View::new(environment, controller)).and_then(|view| {
             unsafe { view.controller.SetIsVisible(false)? }; // la muestra `layout`
             view.set_mode(shared.settings.borrow()["modo"].as_str().unwrap_or_default());
-            view.connect(id, &shared, &tab.state)?;
+            view.connect(id, &shared, &tab.state, tab.private)?;
             dismiss_popup(&shared, &view.controller)?;
             Ok(view)
         });
@@ -1396,7 +1472,7 @@ impl App {
                 if let Some(pending) = tab.pending.take() {
                     pending.refuse();
                 }
-                eprintln!("No se pudo abrir la página: {error}");
+                log::error(&format!("No se pudo abrir la página: {error}"));
                 if active {
                     self.shown = 0; // no dejar otra página bajo esta pestaña
                     self.layout();
@@ -1422,7 +1498,7 @@ impl App {
         let Some(environment) = self.environment.clone() else { return Ok(()) };
         let view = View::new(environment, controller)?;
         watch_keys(&self.shared, &view.controller, true)?;
-        let (shared, again) = (self.shared.clone(), self.shared.clone());
+        let shared = self.shared.clone();
         unsafe {
             let settings = view.web.Settings()?.cast::<ICoreWebView2Settings3>()?;
             settings.SetIsZoomControlEnabled(false)?;
@@ -1435,8 +1511,9 @@ impl App {
                     let (Some(web), Some(args)) = (web, args) else { return Ok(()) };
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED;
                     args.ProcessFailedKind(&mut kind)?;
+                    log::error(&process_failure(&args)); // aquí llegan también los del motor entero
                     if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-                        web.NavigateToString(&HSTRING::from(pages::bar(&again.settings.borrow())))?;
+                        web.Navigate(&HSTRING::from(pages::BAR))?;
                     }
                     Ok(())
                 })),
@@ -1444,7 +1521,7 @@ impl App {
             )?;
             view.web.add_WebMessageReceived(
                 &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-                    if let Some(args) = args {
+                    if let Some(args) = args.filter(|a| text(|out| a.Source(out)) == pages::BAR) {
                         let message = text(|out| args.WebMessageAsJson(out));
                         shared.send(Msg::Bar(serde_json::from_str(&message).unwrap_or(Value::Null)));
                     }
@@ -1453,8 +1530,8 @@ impl App {
                 &mut 0,
             )?;
             view.set_mode(self.shared.settings.borrow()["modo"].as_str().unwrap_or_default());
-            view.web.NavigateToString(&HSTRING::from(pages::bar(&self.shared.settings.borrow())))?;
         }
+        serve_bar(&self.shared, &view)?;
         open_in_tabs(&self.shared, &view.web)?;
         dismiss_popup(&self.shared, &view.controller)?;
         extensions::start(&self.shared, &view.web, &self.extensions);
@@ -1483,7 +1560,7 @@ impl App {
                 }
             },
             Msg::Environment(Err(error)) | Msg::BarReady(Err(error)) => {
-                system::message(self.hwnd(), &format!(
+                system::failure(self.hwnd(), &format!(
                     "FEROX no pudo iniciar WebView2, el motor web de Windows.\n\n{error}"
                 ));
                 event_loop.exit();
@@ -1499,17 +1576,25 @@ impl App {
                 if let Some(environment) = &self.environment
                     && let Err(error) = processes(environment, move |list| shared.send(Msg::Memory(id, list)))
                 {
-                    eprintln!("No se pudo medir la memoria: {error}");
+                    log::error(&format!("No se pudo medir la memoria: {error}"));
                 }
             },
             Msg::Page(_, message) if message["extension"].is_string() => {
                 let id = message["extension"].as_str().unwrap_or_default();
-                self.change_extension(id, message["orden"] == "quitar");
+                if message["orden"] == "quitar" {
+                    return self.change_extension(id, true);
+                }
+                // La pregunta es de Windows: ninguna página puede contestarla.
+                match extensions::question(id) {
+                    Some(question) if system::confirm(self.hwnd(), &question) => self.change_extension(id, false),
+                    Some(_) => self.shared.send(Msg::Extensions(None)),
+                    None => self.shared.send(Msg::Extensions(Some("No se encuentra o no se entiende.".into()))),
+                }
             },
             Msg::Install => self.download_extension(),
             Msg::Extensions(error) => {
                 if let Some(error) = error {
-                    system::message(self.hwnd(), &format!("La extensión ha dado un error.\n{error}"));
+                    system::failure(self.hwnd(), &format!("La extensión ha dado un error.\n{error}"));
                 }
                 self.extensions = extensions::installed();
                 for view in self.tabs.iter().filter(|t| t.url == pages::EXTENSIONS).filter_map(|t| t.view.as_ref()) {
@@ -1519,7 +1604,7 @@ impl App {
             Msg::PopupReady(ready) => {
                 if let Err(error) = ready.and_then(|controller| self.on_popup_ready(controller)) {
                     self.close_popup();
-                    system::message(self.hwnd(), &format!("No se pudo abrir la extensión.\n{error}"));
+                    system::failure(self.hwnd(), &format!("No se pudo abrir la extensión.\n{error}"));
                 }
             },
             Msg::PopupSize(width, height) => {
@@ -1561,7 +1646,7 @@ impl App {
             },
             Msg::Page(_, message) if message.get("imagen").is_some() => {
                 if let Err(error) = settings::save_image(message["imagen"].as_str()) {
-                    system::message(self.hwnd(), &format!("No se pudo guardar la imagen.\n{error}"));
+                    system::failure(self.hwnd(), &format!("No se pudo guardar la imagen.\n{error}"));
                 }
             },
             Msg::Memory(id, list) => self.report_memory(id, &list),
@@ -1628,6 +1713,7 @@ impl App {
             Msg::Loaded(id, result) => {
                 let engine = self.engine();
                 let shared = self.shared.clone();
+                let mut plain = None;
                 if let Some(tab) = self.tab(id) {
                     tab.url = tab.state.url.borrow().clone();
                     let guess = tab.guess.clone().map(|g| (parse_address(&engine, &g), g));
@@ -1636,10 +1722,10 @@ impl App {
                         && url.as_str() == tab.url
                     {
                         tab.guess = None;
-                        if *error == COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED {
-                            return view.navigate(search_url(&engine, &typed).as_str());
-                        } else if *error != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-                            return view.navigate(&url.as_str().replacen("https", "http", 1));
+                        match after_failure(*error) {
+                            Retry::Search => return view.navigate(search_url(&engine, &typed).as_str()),
+                            Retry::AskPlain => plain = Some(url),
+                            Retry::Stay => {},
                         }
                     }
                     tab.loading = false;
@@ -1654,6 +1740,9 @@ impl App {
                             }
                         }
                     }
+                }
+                if let Some(url) = plain {
+                    self.ask_plain(id, &url);
                 }
             },
             Msg::HideAds(id) => {
@@ -1804,6 +1893,9 @@ impl App {
             self.handle(msg, event_loop);
         }
         self.refresh_bar();
+        if self.bar_ready && self.quitting.is_none() {
+            disk::notices().iter().for_each(|notice| system::message(self.hwnd(), notice));
+        }
     }
 }
 
@@ -1824,7 +1916,7 @@ impl ApplicationHandler<Wake> for App {
         match event_loop.create_window(attributes) {
             Ok(window) => self.window = Some(window),
             Err(error) => {
-                system::message(HWND::default(), &format!("No se pudo crear la ventana: {error}"));
+                system::failure(HWND::default(), &format!("No se pudo crear la ventana: {error}"));
                 event_loop.exit();
                 return;
             },
@@ -1939,6 +2031,7 @@ mod tests {
             ("example.com", "https://example.com/"),
             ("http://a.b/c", "http://a.b/c"),
             ("localhost:3000", "http://localhost:3000/"),
+            ("localhost.otro.com", "https://localhost.otro.com/"),
             ("about:blank", "about:blank"),
             ("192.168.1.1/admin", "http://192.168.1.1/admin"),
             ("1.1.1.1", "https://1.1.1.1/"),
@@ -1949,6 +2042,16 @@ mod tests {
         ] {
             assert_eq!(parse_address(settings::DEFAULT_SEARCH, input).as_str(), expected);
         }
+    }
+
+    #[test]
+    fn a_bad_certificate_never_leads_to_plain_http() {
+        for status in 0..=18 {
+            let error = COREWEBVIEW2_WEB_ERROR_STATUS(status);
+            let asks = matches!(status, 6 | 7 | 9 | 10 | 12); // sin respuesta o conexión cortada
+            assert_eq!(after_failure(error) == Retry::AskPlain, asks, "error {status}");
+        }
+        assert_eq!(after_failure(COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED), Retry::Search);
     }
 
     #[test]

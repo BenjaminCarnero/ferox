@@ -1,4 +1,4 @@
-//! La personalización: colores, formas y buscador. La elige `ferox.internal/ajustes` y la aplican
+//! La personalización: colores, formas y buscador. La elige `ferox://interno/ajustes` y la aplican
 //! `tema.js` y `tema.css` en la barra y en las páginas propias.
 
 use std::fs;
@@ -7,15 +7,14 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::disk::Json;
 use crate::shields::{data_dir, replace};
 
 pub const DEFAULT_SEARCH: &str = "https://search.brave.com/search?q=%s";
 /// Una imagen ya reducida por la página ocupa mucho menos.
 const IMAGE_MAX: usize = 6 << 20;
 
-fn path() -> PathBuf {
-    data_dir().join("ajustes.json")
-}
+const FILE: Json = Json { name: "ajustes.json", valid: Value::is_object };
 
 pub fn image_path() -> PathBuf {
     data_dir().join("fondo.jpg")
@@ -62,14 +61,11 @@ pub fn clean(given: &Value) -> Value {
 }
 
 pub fn load() -> Value {
-    let saved = fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok());
-    clean(&saved.unwrap_or(Value::Null))
+    clean(&FILE.load(&data_dir()).unwrap_or(Value::Null))
 }
 
 pub fn save(settings: &Value) {
-    if let Err(error) = replace(&path(), settings.to_string().as_bytes()) {
-        eprintln!("No se guardaron los ajustes: {error}");
-    }
+    FILE.save(&data_dir(), settings);
 }
 
 /// Guarda la imagen de fondo que manda la página de ajustes, o la quita.

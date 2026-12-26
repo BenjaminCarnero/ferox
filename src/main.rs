@@ -2,7 +2,9 @@
 //! FEROX: navegador ligero con el bloqueador de Brave sobre el WebView2 de Windows.
 
 mod browser;
+mod disk;
 mod extensions;
+mod log;
 mod pages;
 mod settings;
 mod shields;
@@ -13,6 +15,9 @@ mod update;
 mod volume;
 
 use std::process::{Command, ExitCode};
+
+#[cfg(all(feature = "pruebas", not(debug_assertions)))]
+compile_error!("`pruebas` contesta sola a los avisos: solo vale para compilar sin --release");
 
 use winit::event_loop::EventLoop;
 
@@ -26,13 +31,14 @@ fn report(result: Result<(), String>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            log::error(&error);
             ExitCode::FAILURE
         },
     }
 }
 
 fn main() -> ExitCode {
+    log::watch_panics();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--update-filters") => return report(shields::update()),
